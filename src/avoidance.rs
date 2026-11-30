@@ -28,7 +28,7 @@ impl Picker {
         let ctx=ctx.clone();
         std::thread::spawn(move||{
             #[cfg(windows)] let result=crate::system::avoidance_windows();
-            #[cfg(not(windows))] let result=Err("应用选择仅支持 Windows".into());
+            #[cfg(not(windows))] let result=Err(crate::tr!("应用选择仅支持 Windows", "App selection is available on Windows").into());
             let _=tx.send(result);ctx.request_repaint();
         });
     }
@@ -85,8 +85,8 @@ impl Picker {
         });
     }
     fn reason(app:&Candidate,settings:&Settings)->Option<&'static str> {
-        if settings.avoid_browsers && app.browser {Some("浏览器规则已覆盖")}
-        else if contains_app(&settings.avoid_apps,&app.path){Some("已添加")}else{None}
+        if settings.avoid_browsers && app.browser {Some(crate::tr!("浏览器规则已覆盖", "Covered by the browser rule"))}
+        else if contains_app(&settings.avoid_apps,&app.path){Some(crate::tr!("已添加", "Added"))}else{None}
     }
     pub(crate) fn dialog(&mut self,ctx:&egui::Context,settings:&mut Settings) {
         if !self.open{return;}
@@ -94,7 +94,7 @@ impl Picker {
         if let Some(rx)=&self.rx {
             match rx.try_recv() {
                 Ok(result)=>{self.rx=None;match result{Ok(entries)=>self.entries=entries,Err(error)=>self.error=error}},
-                Err(mpsc::TryRecvError::Disconnected)=>{self.rx=None;self.error="无法读取应用列表，请刷新重试".into();},
+                Err(mpsc::TryRecvError::Disconnected)=>{self.rx=None;self.error=crate::tr!("无法读取应用列表，请刷新重试", "Could not read the app list. Refresh to try again.").into();},
                 _=>{},
             }
         }

@@ -1,4 +1,4 @@
-param([switch]$SkipBuild, [string]$Executable, [string]$CliExecutable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$Toolchain = 'stable-x86_64-pc-windows-msvc')
+param([switch]$SkipBuild, [string]$Executable, [string]$CliExecutable, [string]$NsisCompiler, [string]$OutputDirectory, [string]$HaloExecutable, [string]$Toolchain = 'stable-x86_64-pc-windows-msvc')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Push-Location $projectRoot
@@ -13,21 +13,30 @@ try {
         $originalCL = $env:CL
         $originalJobs = $env:CARGO_BUILD_JOBS
         $originalTestBuild = $env:DAOZAI_TEST_BUILD
+        $originalBundledHalo = $env:DAOZAI_BUNDLED_HALO
         try {
-            $env:CARGO_BUILD_JOBS = '1'
+            if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
             $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$projectRoot=islo", '-C', 'link-arg=/PDBALTPATH:%_PDB%') -join [char]0x1f
             if ($env:CARGO_TARGET_DIR) { $env:CARGO_ENCODED_RUSTFLAGS += [string][char]0x1f + "--remap-path-prefix=$targetDirectory=target" }
             # QuickJS 的 C 断言使用宽字符源文件名，MSVC 单独裁剪路径。
             Remove-Item Env:DAOZAI_TEST_BUILD -ErrorAction SilentlyContinue
+            if (!$HaloExecutable) {
+                $haloOutput = Join-Path $targetDirectory 'halo-battery'
+                & (Join-Path $projectRoot 'vendor/halo-battery/build.ps1') -OutputDirectory $haloOutput | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw '无线电量组件构建失败' }
+                $HaloExecutable = Join-Path $haloOutput 'dist/daozai-halo.exe'
+            }
+            $env:DAOZAI_BUNDLED_HALO = (Get-Item -LiteralPath $HaloExecutable).FullName
             $trimFlags = $privatePaths | ForEach-Object { '"/d1trimfile:' + $_ + '"' }
             $env:CL = (@($originalCL) + $trimFlags) -join ' '
-            cargo "+$Toolchain" build --locked --release --features sdk-js,sdk-material --bin islo --bin islo-cli --target x86_64-pc-windows-msvc
+            cargo "+$Toolchain" build --locked --release --features sdk-js,sdk-material --bin islo --bin islo-cli --bin daozai-codex-adapter --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
         } finally {
             $env:CL = $originalCL
             $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
             $env:CARGO_BUILD_JOBS = $originalJobs
             $env:DAOZAI_TEST_BUILD = $originalTestBuild
+            $env:DAOZAI_BUNDLED_HALO = $originalBundledHalo
         }
     }
     if (-not $Executable) {
@@ -40,7 +49,10 @@ try {
     & (Join-Path $PSScriptRoot 'check-runtime.ps1') -Executable $cliBinary.FullName
     if ($binary.VersionInfo.FileVersion -ne $version) { throw 'Executable version mismatch' }
     if ($cliBinary.VersionInfo.FileVersion -ne $version) { throw 'CLI version mismatch' }
-    foreach ($file in @($binary, $cliBinary)) {
+    $adapter = Get-Item -LiteralPath (Join-Path $binary.DirectoryName 'daozai-codex-adapter.exe')
+    & (Join-Path $PSScriptRoot 'check-runtime.ps1') -Executable $adapter.FullName
+    if ($adapter.VersionInfo.FileVersion -ne $version) { throw 'Adapter version mismatch' }
+    foreach ($file in @($binary, $cliBinary, $adapter)) {
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
         foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
             $content = $encoding.GetString($bytes).Replace('/', '\')
@@ -64,6 +76,7 @@ try {
     New-Item -ItemType Directory -Path $stagingDirectory -Force | Out-Null
     Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $stagingDirectory 'islo.exe')
     Copy-Item -LiteralPath $cliBinary.FullName -Destination (Join-Path $stagingDirectory 'islo-cli.exe')
+    Copy-Item -LiteralPath $adapter.FullName -Destination $stagingDirectory
     # ZIP 保留给免安装使用和应用内更新；普通用户只需下载安装 EXE。
     @('LICENSE','LICENSES.md','THIRD_PARTY_NOTICES.txt') | ForEach-Object {
         Copy-Item -LiteralPath (Join-Path $projectRoot $_) -Destination $stagingDirectory -Recurse

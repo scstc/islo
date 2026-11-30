@@ -30,10 +30,10 @@ fn picker_cell(c: &Card, (x,y,width,height): (f32,f32,f32,f32), id: impl std::ha
 
 fn picker_entry(c: &Card, end: bool, date: bool, y: f32) -> bool {
     let (x, width, label) = match (end,date) {
-        (false,true) => (180.0,26.0,"选择开始日期"),
-        (true,true) => (180.0,26.0,"选择结束日期"),
-        (false,false) => (258.0,22.0,"选择开始时间"),
-        (true,false) => (258.0,22.0,"选择结束时间"),
+        (false,true) => (180.0,26.0,crate::tr!("选择开始日期", "Choose start date")),
+        (true,true) => (180.0,26.0,crate::tr!("选择结束日期", "Choose end date")),
+        (false,false) => (258.0,22.0,crate::tr!("选择开始时间", "Choose start time")),
+        (true,false) => (258.0,22.0,crate::tr!("选择结束时间", "Choose end time")),
     };
     let response = c.hit(x,y,width,23.0,("calendar-picker-entry",end,date)).on_hover_text(label);
     if response.hovered() { c.fill(x+2.0,y+2.0,width-4.0,19.0,5.0,theme::BTN_HOVER); }
@@ -54,7 +54,7 @@ fn picker_entry(c: &Card, end: bool, date: bool, y: f32) -> bool {
 fn time_wheel(c: &Card, x: f32, label: &str, value: u32, count: i64, wheel: &mut WheelInput) -> u32 {
     const CENTER: f32 = 121.0;
     const ROW: f32 = 21.0;
-    let response = c.hit_drag(x,68.5,78.0,105.0,("calendar-time-wheel",label));
+    let response = c.hit_drag(x,68.5,78.0,105.0,("calendar-time-wheel",count));
     let (scroll,drag) = wheel.steps(c,&response,ROW);
     let click = response.clicked().then(||response.interact_pointer_pos()).flatten()
         .map_or(0,|pos|((c.to_local(pos).y-CENTER)/ROW).round() as i64);
@@ -80,10 +80,10 @@ impl Picker {
     fn draw(&mut self, c: &Card, draft: &mut Draft) -> bool {
         let locale=crate::i18n::locale(c.ui.ctx());
         let title = match self {
-            Self::Date {end:false,..} => "开始日期",
-            Self::Date {end:true,..} => "结束日期",
-            Self::Time {end:false,..} => "开始时间",
-            Self::Time {end:true,..} => "结束时间",
+            Self::Date {end:false,..} => crate::tr!("开始日期", "Start date"),
+            Self::Date {end:true,..} => crate::tr!("结束日期", "End date"),
+            Self::Time {end:false,..} => crate::tr!("开始时间", "Start time"),
+            Self::Time {end:true,..} => crate::tr!("结束时间", "End time"),
         };
         c.centered_text(43.0,20.0,locale.text(title),13.0,W::Semibold,theme::WHITE,H::Left);
         match self {
@@ -191,20 +191,21 @@ impl App {
                     let reminder=(!event.all_day).then_some(15);
                     entries.push(local_calendar::Entry{event,reminder});added+=1;
                 }},
-                Err(error)=>errors.push(format!("{name}：{error}")),
+                Err(error)=>errors.push(crate::tr!("{name}：{error}", "{name}: {error}";)),
             }
         }
         if added>0 {
             if let Err(error)=local_calendar::save(&entries){return error;}
             self.calendar.local=entries;
         }
-        let mut note=if added>0{format!("已导入 {added} 个日程")}else{"没有新增日程".into()};
-        if duplicates>0{note.push_str(&format!("；{duplicates} 个已存在已跳过"));}
-        if capacity>0{note.push_str(&format!("；已达到 5000 个本机日程上限，{capacity} 个未导入"));}
-        if report.outside>0{note.push_str(&format!("；{} 个超出导入范围（过去 30 天至未来一年）",report.outside));}
-        if report.cancelled>0{note.push_str(&format!("；{} 个已取消日程未导入",report.cancelled));}
-        let warning=report.warning();if !warning.is_empty(){note.push('；');note.push_str(&warning);}
-        if !errors.is_empty(){if !note.is_empty(){note.push('；');}note.push_str(&errors.join("；"));}
+        let mut note=if added>0{crate::tr!("已导入 {added} 个日程", "Events imported: {added}";)}else{crate::tr!("没有新增日程", "No new events").into()};
+        if duplicates>0{note.push_str(&crate::tr!("；{duplicates} 个已存在已跳过", ". Duplicates skipped: {duplicates}";));}
+        if capacity>0{note.push_str(&crate::tr!("；已达到 5000 个本机日程上限，{capacity} 个未导入", ". Reached the 5,000 local event limit. Skipped: {capacity}";));}
+        if report.outside>0{note.push_str(&crate::tr!("；{count} 个超出导入范围（过去 30 天至未来一年）", ". Outside the import window (past 30 days to next year): {count}"; count=report.outside));}
+        if report.cancelled>0{note.push_str(&crate::tr!("；{count} 个已取消日程未导入", ". Canceled events skipped: {count}"; count=report.cancelled));}
+        let separator=crate::tr!("；", ". ");
+        let warning=report.warning();if !warning.is_empty(){note.push_str(separator);note.push_str(&warning);}
+        if !errors.is_empty(){if !note.is_empty(){note.push_str(separator);}note.push_str(&errors.join(separator));}
         if !cfg!(test){crate::resources::append_log(&crate::model::config_dir().join("diagnostics"),"calendar.log",&format!("{} source=ics files={} received={} imported={added} duplicates={duplicates} capacity={capacity} outside={} invalid={} unsupported={} file_errors={} limited={}",chrono::Utc::now().timestamp(),files.len(),report.received,report.outside,report.invalid,report.unsupported,errors.len(),report.limited));}
         self.calendar.import_note=note.clone();
         note

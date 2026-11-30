@@ -6,7 +6,9 @@ use eframe::egui::{self,Color32};
 use std::collections::{HashMap,HashSet};
 use chrono::Datelike;
 
-const CLAUDE_LOCAL_NOTICE:&str="由于 Claude 对网络使用环境要求较高，岛仔不会使用登录凭证向 Claude 服务发送任何请求，只读取本机用量记录与缓存，自动显示其中的重置时间；缺少有效记录时，显示“重置时间未知”。";
+fn claude_local_notice()->&'static str {
+    crate::tr!("由于 Claude 对网络使用环境要求较高，岛仔不会使用登录凭证向 Claude 服务发送任何请求，只读取本机用量记录与缓存，自动显示其中的重置时间；缺少有效记录时，显示“重置时间未知”。", "Daozai reads local Claude usage records and cached reset times. It does not send requests to Claude using your credentials. Missing reset times are shown as unknown.")
+}
 
 #[derive(Default)]
 pub(crate) struct State {
@@ -54,7 +56,7 @@ impl State {
             }
             let Some(snapshot)=a.cached_snapshot(&cache)else{continue;};
             state.rows.insert(a.id.clone(),Ok(snapshot));
-            state.stale.insert(a.id.clone(),"上次记录，等待刷新".into());
+            state.stale.insert(a.id.clone(),crate::tr!("上次记录，等待刷新", "Last record · waiting to refresh").into());
         }
         state
     }
@@ -88,7 +90,7 @@ impl State {
                     quota::kiro::check_owner(&account,snapshot)?;
                     if account.slot.is_none(){
                         let owner=snapshot.kiro.as_ref().unwrap().owner.clone();
-                        if self.config.accounts.iter().any(|a|a.id!=account.id&&a.provider==Provider::Kiro&&a.slot.as_deref()==Some(&owner)){return Err("此 Kiro 账号已经连接，请移除重复的登录文件".into());}
+                        if self.config.accounts.iter().any(|a|a.id!=account.id&&a.provider==Provider::Kiro&&a.slot.as_deref()==Some(&owner)){return Err(crate::tr!("此 Kiro 账号已经连接，请移除重复的登录文件", "This Kiro account is already connected. Remove the duplicate login file.").into());}
                         let mut next=self.config.clone();next.accounts.iter_mut().find(|a|a.id==account.id).unwrap().slot=Some(owner);
                         next.save_checked()?;self.config=next;
                     }
@@ -106,7 +108,7 @@ impl State {
         let success=event.result.is_ok();
         let old_local_record=self.config.accounts.iter().any(|a|a.id==event.id&&a.provider==Provider::Claude)&&event.result.as_ref().is_ok_and(|s|chrono::Utc::now().timestamp()-s.at>1800);
         self.stale.remove(&event.id);
-        if old_local_record{self.stale.insert(event.id.clone(),"本地记录较旧，等待 Claude 更新".into());}
+        if old_local_record{self.stale.insert(event.id.clone(),crate::tr!("本地记录较旧，等待 Claude 更新", "Local record is old. Waiting for Claude to update.").into());}
         self.rows.insert(event.id,event.result);
         if success{self.save_snapshots();}
     }
@@ -258,7 +260,10 @@ fn quota_rings(c:&Card,x:f32,y:f32,size:f32,colors:[Color32;2],remaining:impl Ex
     for (i,value) in remaining.take(2).enumerate(){
         let r=radius-i as f32*(stroke+gap);
         let col=colors[i];let dark=crate::paint::mix(col,Color32::BLACK,0.8);
-        if value>=100.0{c.ring(x,y,r,stroke,col);}else if value<=0.0{c.ring(x,y,r,stroke,dark);}else{
+        if value>=100.0||value<=0.0{
+            let color=if value>=100.0{col}else{dark};
+            if dual{c.ring_centered(x,y,r,stroke,color);}else{c.ring(x,y,r,stroke,color);}
+        }else{
             let end=start+std::f32::consts::TAU*value/100.0;
             c.arc(x,y,r,end,start+std::f32::consts::TAU,stroke,dark);
             c.arc(x,y,r,start,end,stroke,col);
@@ -356,13 +361,13 @@ fn snapshot_details(snapshot:&Snapshot,locale:crate::i18n::Locale)->String{
 }
 fn antigravity_status(snapshot:&Snapshot)->&'static str{
     snapshot.antigravity.as_ref().and_then(|details|details.mode).map(|mode|mode.label())
-        .unwrap_or("额度暂不可用")
+        .unwrap_or(crate::tr!("额度暂不可用", "Quota unavailable"))
 }
 fn connection_group(provider:Provider)->Provider{
     if provider==Provider::ZCode{Provider::Glm}else if provider.relay(){Provider::NewApi}else{provider}
 }
 fn connection_name(provider:Provider)->&'static str{
-    match connection_group(provider){Provider::Glm=>"GLM / ZCode",Provider::NewApi=>"中转站",other=>other.name()}
+    match connection_group(provider){Provider::Glm=>"GLM / ZCode",Provider::NewApi=>crate::tr!("中转站", "API relay"),other=>other.display_name()}
 }
 fn kiro_details(snapshot:&Snapshot,locale:crate::i18n::Locale)->String{
     let Some(details)=&snapshot.kiro else{return String::new();};
@@ -417,7 +422,7 @@ impl App {
                         let outcome=self.quota.config.connect_api(&connected,self.quota.connect_target.as_deref()).and_then(|id|self.quota.config.save_checked().map(|_|id));
                         match outcome{
                             Ok(id)=>{
-                                self.quota.rows.insert(id.clone(),Ok(connected.snapshot));self.quota.stale.remove(&id);self.quota.busy.remove(&id);self.quota.save_snapshots();self.quota.connect_target=None;self.quota.note="已连接；数据以服务端返回为准".into();self.pending.push(Cmd::QuotaConnected);
+                                self.quota.rows.insert(id.clone(),Ok(connected.snapshot));self.quota.stale.remove(&id);self.quota.busy.remove(&id);self.quota.save_snapshots();self.quota.connect_target=None;self.quota.note=crate::tr!("已连接；数据以服务端返回为准", "Connected. Values come from the server.").into();self.pending.push(Cmd::QuotaConnected);
                             },
                             Err(error)=>{self.quota.config=previous;self.quota.note=error;}
                         }
@@ -431,13 +436,13 @@ impl App {
         if let Some(result)=self.quota.kiro_connecting.as_ref().and_then(|c|c.poll()){
             let connect=self.quota.kiro_connecting.take().unwrap();
             if !connect.cancelled(){
-                self.quota.note=match result.and_then(|connected|self.quota.connect_kiro(connect.target.as_ref(),connected)){Ok(())=>{self.pending.push(Cmd::QuotaConnected);"Kiro 已连接，用户身份已核验".into()},Err(error)=>error};
+                self.quota.note=match result.and_then(|connected|self.quota.connect_kiro(connect.target.as_ref(),connected)){Ok(())=>{self.pending.push(Cmd::QuotaConnected);crate::tr!("Kiro 已连接，用户身份已核验", "Kiro connected and account verified").into()},Err(error)=>error};
             }
         }
         if let Some(result)=self.quota.workbuddy_connecting.as_ref().and_then(|c|c.poll()){
             self.quota.workbuddy_connecting=None;
             match result{Ok(connected)=>{
-                let id=self.quota.config.connect_workbuddy(connected.slot,connected.label);self.quota.stale.remove(&id);self.quota.rows.insert(id,Ok(connected.snapshot));self.quota.save_snapshots();self.quota.connect_target=None;self.quota.config.save();self.quota.note="WorkBuddy 已连接".into();self.pending.push(Cmd::QuotaConnected);
+                let id=self.quota.config.connect_workbuddy(connected.slot,connected.label);self.quota.stale.remove(&id);self.quota.rows.insert(id,Ok(connected.snapshot));self.quota.save_snapshots();self.quota.connect_target=None;self.quota.config.save();self.quota.note=crate::tr!("WorkBuddy 已连接", "WorkBuddy connected").into();self.pending.push(Cmd::QuotaConnected);
             },Err(error)=>self.quota.note=error}
         }
 
@@ -446,7 +451,7 @@ impl App {
             match result{Ok(connected)=>{let old=self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).cloned();
                 let id=if let Some(target)=self.quota.connect_target.as_deref(){match self.quota.config.reconnect_deepseek(target,connected.slot.clone(),connected.label){Ok(id)=>id,Err(error)=>{self.quota.note=error;return;}}}else{self.quota.config.connect_deepseek(connected.slot.clone(),connected.label)};
                 if let Some(old)=old.filter(|a|a.slot.as_deref()!=Some(&connected.slot)){quota::deepseek::forget(&old);}
-                self.quota.connect_target=None;self.quota.stale.remove(&id);self.quota.rows.insert(id,Ok(connected.snapshot));self.quota.save_snapshots();self.quota.config.save();self.quota.note="DeepSeek 已连接".into();self.pending.push(Cmd::QuotaConnected);},Err(error)=>self.quota.note=error}
+                self.quota.connect_target=None;self.quota.stale.remove(&id);self.quota.rows.insert(id,Ok(connected.snapshot));self.quota.save_snapshots();self.quota.config.save();self.quota.note=crate::tr!("DeepSeek 已连接", "DeepSeek connected").into();self.pending.push(Cmd::QuotaConnected);},Err(error)=>self.quota.note=error}
         }
         let result=self.quota.gemini_connecting.as_ref().and_then(|connect|connect.poll());
         if let Some(result)=result{
@@ -455,7 +460,7 @@ impl App {
                 match result.and_then(|v|v.finish()){Ok(connected)=>{
                     let previous=self.quota.config.clone();let id=self.quota.config.connect_gemini(connected.slot,connected.label);
                     if let Err(error)=self.quota.config.save_checked(){self.quota.config=previous;self.quota.note=error;}
-                    else{self.quota.rows.insert(id.clone(),Ok(connected.snapshot));self.quota.stale.remove(&id);self.quota.save_snapshots();self.quota.connect_target=None;self.quota.gemini_cookie.clear();self.quota.note="Gemini 已连接".into();self.pending.push(Cmd::QuotaConnected);}
+                    else{self.quota.rows.insert(id.clone(),Ok(connected.snapshot));self.quota.stale.remove(&id);self.quota.save_snapshots();self.quota.connect_target=None;self.quota.gemini_cookie.clear();self.quota.note=crate::tr!("Gemini 已连接", "Gemini connected").into();self.pending.push(Cmd::QuotaConnected);}
                 },Err(error)=>self.quota.note=error}
             }
         }
@@ -467,7 +472,7 @@ impl App {
                     Ok(connected)=>{
                         self.quota.stale.remove(&connected.id);self.quota.busy.remove(&connected.id);self.quota.rows.insert(connected.id,Ok(connected.snapshot));
                         self.quota.save_snapshots();self.quota.connect_target=None;self.quota.doubao_cookie.clear();
-                        self.quota.note=connected.cleanup_error.map(|error|format!("豆包已连接；{error}")).unwrap_or_else(||"豆包已连接".into());self.pending.push(Cmd::QuotaConnected);
+                        self.quota.note=connected.cleanup_error.map(|error|crate::tr!("豆包已连接；{error}", "Doubao connected · {error}";)).unwrap_or_else(||crate::tr!("豆包已连接", "Doubao connected").into());self.pending.push(Cmd::QuotaConnected);
                     },Err(error)=>self.quota.note=error
                 }
             }
@@ -475,17 +480,17 @@ impl App {
         let result=self.quota.login.as_ref().and_then(|login|login.poll());
         if let Some(result)=result{
             self.quota.login=None;
-            match result{Ok(connected)=>{self.quota.config.connect_grok(connected.slot,connected.label);self.quota.config.save();self.quota.note="Grok Bot 已连接".into();self.pending.push(Cmd::QuotaConnected);},Err(error)=>self.quota.note=error}
+            match result{Ok(connected)=>{self.quota.config.connect_grok(connected.slot,connected.label);self.quota.config.save();self.quota.note=crate::tr!("Grok Bot 已连接", "Grok Bot connected").into();self.pending.push(Cmd::QuotaConnected);},Err(error)=>self.quota.note=error}
         }
     }
     fn quota_login(&mut self,alias:String){
         if self.quota.login.is_some(){return;}
-        match quota::grok::Login::start(alias){Ok((login,url))=>{self.quota.login=Some(login);self.quota.note="请在浏览器中完成登录，账号会自动添加".into();self.pending.push(Cmd::OpenUrl(url));},Err(error)=>self.quota.note=error}
+        match quota::grok::Login::start(alias){Ok((login,url))=>{self.quota.login=Some(login);self.quota.note=crate::tr!("请在浏览器中完成登录，账号会自动添加", "Finish signing in through your browser to add the account.").into();self.pending.push(Cmd::OpenUrl(url));},Err(error)=>self.quota.note=error}
     }
     fn quota_start_kiro(&mut self,path:std::path::PathBuf){
         if self.quota.kiro_connecting.is_some(){return;}
         let target=self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).cloned();
-        if self.quota.connect_target.is_some()&&target.is_none(){self.quota.note="原账号已移除，请重新添加".into();return;}
+        if self.quota.connect_target.is_some()&&target.is_none(){self.quota.note=crate::tr!("原账号已移除，请重新添加", "The original account was removed. Add it again.").into();return;}
         self.quota.note.clear();self.quota.kiro_connecting=Some(quota::kiro::Connect::start(path,self.quota.alias.clone(),target));
     }
     fn quota_ring_summary(&self,a:&Account,snapshot:Option<&Snapshot>)->String{
@@ -555,7 +560,7 @@ impl App {
             let mut same=self.quota.config.accounts.iter().filter(|other|other.provider==a.provider && other.enabled);
             if same.clone().count()>1{let n=same.position(|other|other.id==a.id).unwrap_or(0)+1;c.circle(x+10.0,24.0,4.5,Color32::from_gray(225));c.text(x+10.0,26.8,&n.to_string(),6.5,W::Bold,Color32::BLACK,H::Center);}
             let summary=self.quota_ring_summary(a,snapshot);
-            if bar_tooltip(c.hit(x-14.0,1.0,28.0+extra,28.0,("quota-pin",&a.id)),format!("{} · {}\n{}",a.provider.name(),a.alias,summary)).clicked(){chosen=Some(a.id.clone());}
+            if bar_tooltip(c.hit(x-14.0,1.0,28.0+extra,28.0,("quota-pin",&a.id)),format!("{} · {}\n{}",a.provider.display_name(),a.alias,summary)).clicked(){chosen=Some(a.id.clone());}
         }
         if let Some(id)=chosen{
             #[cfg(feature = "sdk-js")]
@@ -783,7 +788,7 @@ impl App {
             return;
         }
         ring(c,a,snapshot,103.0,105.0,70.0,colors);
-        let raw_plan=snapshot.map(|s|s.plan.as_str()).unwrap_or_default();let plan=match raw_plan{"pro"|"prolite"|"pro_lite"=>"Pro","plus"=>"Plus","free"=>"Free","team"|"business"=>"Business","enterprise"=>"Enterprise",other=>other};let label=if a.provider==Provider::Claude{locale.text("Claude · 本地记录").into()}else if plan.is_empty(){a.provider.name().to_owned()}else{format!("{} · {}",a.provider.name(),plan)};
+        let raw_plan=snapshot.map(|s|s.plan.as_str()).unwrap_or_default();let plan=match raw_plan{"pro"|"prolite"|"pro_lite"=>"Pro","plus"=>"Plus","free"=>"Free","team"|"business"=>"Business","enterprise"=>"Enterprise",other=>other};let label=if a.provider==Provider::Claude{crate::tr!("Claude · 本地记录", "Claude · Local record").into()}else if plan.is_empty(){a.provider.display_name().to_owned()}else{format!("{} · {}",a.provider.display_name(),plan)};
         c.text(157.0,64.0,&c.fit(&label,12.0,W::Semibold,145.0),12.0,W::Semibold,theme::WHITE,H::Left);
         if let Some(s)=snapshot{
             let windows=s.rings();let now=chrono::Local::now();
@@ -827,7 +832,7 @@ impl App {
             if candidate.selected==id{candidate.selected=candidate.accounts.iter().find(|a|a.enabled).map(|a|a.id.clone()).unwrap_or_default();}
             if let Err(error)=candidate.save_checked(){self.quota.note=error;return;}
             self.quota.config=candidate;self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
-            self.quota.note=match if a.provider==Provider::Doubao{quota::doubao::forget(&a)}else{quota::api::cleanup_pending(&self.quota.config)}{Ok(())=>"账号已移除".into(),Err(error)=>error};return;
+            self.quota.note=match if a.provider==Provider::Doubao{quota::doubao::forget(&a)}else{quota::api::cleanup_pending(&self.quota.config)}{Ok(())=>crate::tr!("账号已移除", "Account removed").into(),Err(error)=>error};return;
         }
         if let Some(a)=self.quota.config.accounts.iter().find(|a|a.id==id){match a.provider{Provider::GrokBot=>quota::grok::forget(a),Provider::Gemini=>quota::gemini::forget(a),Provider::DeepSeek=>quota::deepseek::forget(a),Provider::WorkBuddy=>quota::workbuddy::forget(a),_=>{}}}
         self.quota.config.accounts.retain(|a|a.id!=id);self.quota.config.colors.remove(id);self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
@@ -938,8 +943,8 @@ impl App {
                         if color==Accent::Brand{self.quota.config.colors.remove(&a.id);}else{self.quota.config.colors.insert(a.id.clone(),color);}
                     }
                     if a.provider==Provider::Claude{
-                        ui.separator();ui.label(egui::RichText::new(locale.text("本地读取说明")).size(12.0).strong());
-                        ui.add(egui::Label::new(egui::RichText::new(locale.text(CLAUDE_LOCAL_NOTICE)).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75)))).wrap());
+                        ui.separator();ui.label(egui::RichText::new(crate::tr!("本地读取说明", "About local records")).size(12.0).strong());
+                        ui.add(egui::Label::new(egui::RichText::new(claude_local_notice()).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75)))).wrap());
                         claude_disclaimer(ui);
                     }
                     }
@@ -1130,7 +1135,7 @@ impl App {
                 ui.collapsing(locale.text("导入其他登录文件"),|ui|{self.quota_file_form(ui);});
                 ui.label(egui::RichText::new(locale.text("只读识别 Kiro 登录缓存，核验用户后显示套餐、有效试用和赠送 / 加购点数；超额上限单独显示。不自动续期，登录过期时请在 Kiro 中重新登录。")).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75))));
             }else if self.quota.provider==Provider::Claude{
-                ui.add(egui::Label::new(locale.text(CLAUDE_LOCAL_NOTICE)).wrap());
+                ui.add(egui::Label::new(claude_local_notice()).wrap());
                 ui.horizontal(|ui|{
                     if ui.button(locale.text("读取桌面版本地记录")).clicked(){self.quota.note=match self.quota.config.connect_claude_desktop(&self.quota.alias){Ok(_)=>{self.pending.push(Cmd::QuotaConnected);"已连接，数据随 Claude 桌面版使用更新".into()},Err(e)=>e};}
                     if ui.button(locale.text("启用 Code 本地采集")).clicked(){self.quota.note=match self.quota.config.connect_claude_code(&self.quota.alias){Ok(_)=>{self.pending.push(Cmd::QuotaConnected);"本地采集已启用，使用 Claude Code 后更新".into()},Err(e)=>e};}
@@ -1178,6 +1183,45 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_double_ring_gap_stays_constant_when_one_ring_is_full_or_empty() {
+        let ctx = egui::Context::default();
+        ctx.tessellation_options_mut(|options| options.feathering = false);
+        let center = egui::pos2(50.0, 50.0);
+        let colors = [Color32::RED, Color32::GREEN];
+        for (size, expected) in [(27.0, 1.5), (70.0, 3.0)] {
+            for remaining in [[0.0, 50.0], [100.0, 50.0], [50.0, 0.0], [50.0, 100.0]] {
+                let output = ctx.run(egui::RawInput::default(), |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        let card = Card::new(ui, egui::Pos2::ZERO, ui.max_rect());
+                        quota_rings(&card, center.x, center.y, size, colors, remaining.into_iter());
+                    });
+                });
+                let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+                let bounds = |index: usize| {
+                    let color = colors[index];
+                    let color = if remaining[index] == 0.0 {
+                        crate::paint::mix(color, Color32::BLACK, 0.8)
+                    } else {
+                        color
+                    };
+                    primitives.iter().filter_map(|part| match &part.primitive {
+                        egui::epaint::Primitive::Mesh(mesh) => Some(&mesh.vertices),
+                        _ => None,
+                    }).flatten().filter(|vertex| {
+                        vertex.color == color && vertex.pos.x > center.x && (vertex.pos.y - center.y).abs() < 0.001
+                    }).map(|vertex| vertex.pos.x).fold(
+                        (f32::INFINITY, f32::NEG_INFINITY),
+                        |(min, max), x| (min.min(x), max.max(x)),
+                    )
+                };
+                let gap = bounds(0).0 - bounds(1).1;
+                assert!((gap - expected).abs() < 0.01, "环大小 {size}，剩余 {remaining:?}，间距 {gap}，应为 {expected}");
+            }
+        }
+    }
+
     #[test]
     fn kiro_pool_details_include_monthly_reset_and_overage_once(){
         let s=quota::parse(Provider::Kiro,&serde_json::json!({"userInfo":{"userId":"details-user"},"usageBreakdownList":[{"resourceType":"CREDIT","usageLimitWithPrecision":1000,"currentUsageWithPrecision":1080,"currentOveragesWithPrecision":80,"overageCapWithPrecision":200,"nextDateReset":1796083200_i64}],"overageConfiguration":{"overageStatus":"ENABLED"}})).unwrap();
@@ -1448,7 +1492,7 @@ impl App {
             summary=self.quota_ring_summary(&a,snapshot.as_ref());
         }
         let hit=c.hit(cx-17.0,mid-height/2.0,34.0,height,("quota-side",&a.id));
-        if bar_tooltip(hit,format!("{} · {}\n{}",a.provider.name(),a.alias,summary)).clicked(){
+        if bar_tooltip(hit,format!("{} · {}\n{}",a.provider.display_name(),a.alias,summary)).clicked(){
             #[cfg(feature = "sdk-js")]
             {self.quota.selected_plugin=None;}
             self.quota.config.selected=a.id.clone();self.quota.config.save();self.show_page(6);

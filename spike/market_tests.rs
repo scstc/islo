@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn pet_body_example_survives_local_and_market_install_and_draws_the_png() -> Result<()> {
+    use super::super::appearance_assets::Kind;
+    use eframe::egui;
+    const ID: &str = "example.ginger-cat";
+    let fixture = Fixture::new()?;
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/ginger-cat/plugin.json");
+    let local = fixture.0.join("local");
+    let mut host = LocalPlugins::open(local);
+    host.install(&manifest)?;
+    host.enable(ID, true)?;
+    host.select_appearance(Kind::PetBody, Some(ID))?;
+    assert!(host.appearance_pet_body().is_some());
+
+    let archive = fixture.0.join("body.zip");
+    let catalog = fixture.0.join("catalog.json");
+    pack(&manifest, &archive)?;
+    submit(&archive, &catalog)?;
+    let storage = fixture.0.join("market");
+    let mut host = LocalPlugins::open(storage.clone());
+    host.set_market_catalog(&catalog)?;
+    host.market_action(false, ID)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while host.market_busy() {
+        host.poll_market();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    host.enable(ID, true)?;
+    host.select_appearance(Kind::PetBody, Some(ID))?;
+
+    let mut host = LocalPlugins::open(storage);
+    let body = host.appearance_pet_body().expect("重启后恢复已选角色");
+    assert_eq!(body.files().next(), Some(("mascot.png", include_bytes!("examples/ginger-cat/mascot.png").as_slice())));
+    let mut pet = crate::pet::Pet::default();
+    pet.set_body(Some(body));
+    pet.step(crate::pet::PetState::Sleeping, 2.0, 0.1, [0.0; 2], true);
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+    let ctx = egui::Context::default();
+    let output = ctx.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let card = crate::paint::Card::new(ui, bounds.min, bounds);
+            pet.draw(&card, 50.0, 0.0, None);
+        });
+    });
+    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh)
+        if mesh.texture_id != egui::TextureId::default()
+            && mesh.calc_bounds().center() == egui::pos2(50.0, 15.0)
+            && (mesh.calc_bounds().height() - 30.0).abs() < 0.01)));
+    host.enable(ID, false)?;
+    assert!(host.appearance_pet_body().is_none());
+    Ok(())
+}
+
+#[test]
 fn market_package_preserves_declared_data() -> Result<()> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("spike/examples/holidays/plugin.json");
     let zip = std::env::temp_dir().join(format!("daozai-package-data-{}.zip", std::process::id()));
@@ -227,6 +281,57 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn market_validates_settings_info_sources_when_packing_and_loading() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = fixture.project("1.0.0")?;
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["api"] = json!(2);
+    manifest["data"] = json!(["info.json"]);
+    manifest["settingsInfo"] = json!([{
+        "title": "休息时间",
+        "source": {"file": "info.json"},
+        "labelField": "name",
+        "valueFields": ["minutes", "paid"]
+    }]);
+    let data = json!([{"name": "午休", "minutes": 30, "paid": false}]);
+    fs::write(&path, serde_json::to_vec(&manifest)?)?;
+    fs::write(fixture.0.join("info.json"), serde_json::to_vec(&data)?)?;
+    let bundle = fixture.0.join("info.zip");
+    pack(&path, &bundle)?;
+    let package = decode_zip(&fs::read(bundle)?, true)?;
+    let declared = serde_json::to_value(&package.manifest)?;
+    assert_eq!(declared["api"], 2);
+    assert_eq!(declared["settingsInfo"][0]["source"]["file"], "info.json");
+    assert_eq!(serde_json::from_str::<Value>(&package.data["info.json"])?, data);
+    assert_eq!(package.settings_info_rows()?, &[vec![("午休".to_owned(), "30 false".to_owned())]]);
+
+    let archive = |manifest: &Value, data: &Value| -> Result<Vec<u8>> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in [
+            ("plugin.json", serde_json::to_vec(manifest)?),
+            ("main.js", fs::read(fixture.0.join("main.js"))?),
+            (COVER_FILE, fs::read(fixture.0.join(COVER_FILE))?),
+            ("info.json", serde_json::to_vec(data)?),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default())?;
+            zip.write_all(&bytes)?;
+        }
+        Ok(zip.finish()?.into_inner())
+    };
+    let mut undeclared = manifest.clone();
+    undeclared["settingsInfo"][0]["source"]["file"] = json!("undeclared.json");
+    fs::write(&path, serde_json::to_vec(&undeclared)?)?;
+    assert!(pack(&path, &fixture.0.join("invalid.zip")).is_err());
+    assert!(decode_zip(&archive(&undeclared, &data)?, true).is_err());
+    let mut old_api = manifest.clone();
+    old_api["api"] = json!(1);
+    assert!(decode_zip(&archive(&old_api, &data)?, true).is_err());
+    let invalid_rows = json!([{"name": "午休", "minutes": [30], "paid": false}]);
+    assert!(decode_zip(&archive(&manifest, &invalid_rows)?, true).is_err());
+    Ok(())
+}
+
+#[test]
 fn market_author_template_is_valid_and_preserves_existing_files() -> Result<()> {
     let fixture = Fixture::new()?;
     assert!(create_template(&fixture.0, "../escape", "发薪倒计时", "小明").is_err());
@@ -393,7 +498,7 @@ fn publish_wireless(root: &Path, version: &str, data_version: &str) -> Result<()
         root.join(COVER_FILE),
         include_bytes!("examples/payday/cover.png"),
     )?;
-    let manifest = json!({
+    let mut manifest = json!({
         "id": WIRELESS_PLUGIN_ID,
         "name": "无线设备兼容包",
         "author": "岛仔",
@@ -412,9 +517,28 @@ fn publish_wireless(root: &Path, version: &str, data_version: &str) -> Result<()
     if version != "1.0.0" {
         receivers.push(json!({"vid": "373B", "pid": "10C9", "name": "VXE 蜻蜓 R1 无线接收器"}));
     }
+    if version == "1.0.2" {
+        manifest["api"] = json!(2);
+        manifest["settingsInfo"] = json!([{
+            "title": "兼容接收器",
+            "description": "可按 USB ID 核对兼容的 2.4G USB 接收器。",
+            "collapsed": true,
+            "source": {"file": "wireless-receivers.json", "rows": "receivers"},
+            "labelField": "name",
+            "valueFields": ["vid", "pid"],
+            "separator": ":"
+        }]);
+        receivers.push(json!({"vid": "04F3", "pid": "026F", "name": "前行者 X23 Pro 无线接收器"}));
+    }
+    let api_version = if version == "1.1.0" {
+        receivers.push(json!({"vid": "3554", "pid": "F58A", "name": "VXE R1 系列无线接收器", "battery_protocol": "compx"}));
+        2
+    } else {
+        1
+    };
     let data = json!({
         "id": WIRELESS_PLUGIN_ID,
-        "api_version": 1,
+        "api_version": api_version,
         "version": data_version,
         "receivers": receivers
     });
@@ -440,7 +564,7 @@ impl LocalPlugins {
     pub(crate) fn test_market_install_wireless_compat(&mut self) -> Result<()> {
         let root = self.dir.join("test-wireless-market");
         fs::create_dir_all(&root)?;
-        publish_wireless(&root, "1.0.0", "1.0.0")?;
+        publish_wireless(&root, "1.0.1", "1.0.1")?;
         self.set_market_catalog(&root.join("catalog.json"))?;
         apply_wireless_market_action(self)
     }
@@ -451,7 +575,7 @@ impl LocalPlugins {
 
     pub(crate) fn test_market_update_wireless_compat(&mut self) -> Result<()> {
         let root = self.dir.join("test-wireless-market");
-        publish_wireless(&root, "1.0.1", "1.0.1")?;
+        publish_wireless(&root, "1.0.2", "1.0.2")?;
         self.refresh_market_catalog()?;
         apply_wireless_market_action(self)
     }
@@ -496,6 +620,8 @@ fn market_installs_wireless_compatibility_as_a_resource_package() -> Result<()> 
     let record = &reopened.records[id];
     assert!(record.enabled);
     assert_eq!(record.package.as_ref().unwrap().manifest.version, "1.1.0");
+    let saved: serde_json::Value = serde_json::from_str(&record.package.as_ref().unwrap().source)?;
+    assert_eq!(saved["receivers"][2]["battery_protocol"], "compx");
     let wireless = reopened.wireless_store();
     assert_eq!(wireless.package().unwrap().version(), "1.1.0");
     reopened.uninstall(id, false)?;
@@ -624,35 +750,17 @@ fn wait_for_catalog_action(host: &mut LocalPlugins) {
 }
 
 #[test]
-fn online_market_material_is_limited_to_preview_or_the_reviewed_stable_package() -> Result<()> {
+fn online_market_material_requires_the_matching_official_channel() -> Result<()> {
     let preview = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("preview")))?;
     let stable = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("stable")))?;
-    let approved: Entry = serde_json::from_value(json!({
-        "id": "cayww.liquid-glass",
-        "name": "液态玻璃",
-        "author": "轻九九九（@cayww）",
-        "version": "1.0.2",
-        "size": 180301,
-        "sha256": "01619b45b3ba6cf0a71c8d952c8a2aada5fad25379ced21e481784d561d197d8",
-        "owner": "appearance"
-    }))?;
-    assert!(allows_market_material(None, false, &approved));
-    assert!(allows_market_material(Some(&preview), true, &approved));
-    assert!(!allows_market_material(Some(&preview), false, &approved));
-    assert!(allows_market_material(Some(&stable), false, &approved));
-    assert!(!allows_market_material(Some(&stable), true, &approved));
+    assert!(allows_market_material(None, false));
+    assert!(allows_market_material(None, true));
+    assert!(allows_market_material(Some(&preview), true));
+    assert!(!allows_market_material(Some(&preview), false));
+    assert!(allows_market_material(Some(&stable), false));
+    assert!(allows_market_material(Some(&stable), true));
 
-    for unreviewed in [
-        Entry { id: "example.other-material".into(), ..approved.clone() },
-        Entry { version: "1.0.3".into(), ..approved.clone() },
-        Entry { sha256: "0".repeat(64), ..approved.clone() },
-        Entry { size: approved.size + 1, ..approved.clone() },
-    ] {
-        assert!(allows_market_material(Some(&preview), true, &unreviewed));
-        assert!(!allows_market_material(Some(&stable), false, &unreviewed));
-    }
-
-    for (trusted, preview_build) in [(&preview, true), (&stable, false)] {
+    for (trusted, preview_build) in [(&preview, true), (&stable, false), (&stable, true)] {
         for untrusted in [
             trusted.as_str().replace("ref=master", "ref=main"),
             trusted.as_str().replace("https://", "http://"),
@@ -662,9 +770,36 @@ fn online_market_material_is_limited_to_preview_or_the_reviewed_stable_package()
             trusted.as_str().replace("catalog.json", "alternate.json"),
         ] {
             let index = Url::parse(&untrusted)?;
-            assert!(!allows_market_material(Some(&index), preview_build, &approved), "{untrusted}");
+            assert!(!allows_market_material(Some(&index), preview_build), "{untrusted}");
         }
     }
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "sdk-material"))]
+#[test]
+fn stable_market_accepts_another_wgsl_material() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let project = fixture.0.join("plugin.json");
+    let mut manifest: Value =
+        serde_json::from_str(include_str!("examples/liquid-glass/plugin.json"))?;
+    manifest["id"] = json!("example.other-material");
+    manifest["version"] = json!("2.1.0");
+    fs::write(&project, serde_json::to_vec(&manifest)?)?;
+    fs::write(
+        fixture.0.join("material.wgsl"),
+        "fn material(i : MaterialIn) -> vec4<f32> { return vec4<f32>(sample_backdrop(i.px), 1.0); }",
+    )?;
+    fs::write(fixture.0.join(COVER_FILE), include_bytes!("examples/liquid-glass/cover.png"))?;
+    let bundle = fixture.0.join("other-material.zip");
+    pack(&project, &bundle)?;
+    let raw = fs::read(&bundle)?;
+
+    let stable = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("stable")))?;
+    let material = decode_zip(&raw, allows_market_material(Some(&stable), false))?;
+    assert!(material.manifest.is_material());
+    assert_eq!(material.manifest.id, "example.other-material");
+    assert_eq!(material.manifest.version, "2.1.0");
     Ok(())
 }
 
@@ -684,10 +819,10 @@ fn market_material_packs_and_installs_liquid_glass_locally() -> Result<()> {
     let catalog = Catalog::open(&catalog_path)?;
     let entry = &catalog.entries[0];
     let stable = Url::parse(&format!("https://gitee.com{}?ref=master", official_index_path("stable")))?;
-    let preview_package = decode_zip(&raw, allows_market_material(Some(&preview), true, entry))?;
+    let preview_package = decode_zip(&raw, allows_market_material(Some(&preview), true))?;
     assert!(preview_package.manifest.is_material());
     assert_eq!(preview_package.cover_png().as_deref(), Some(include_bytes!("examples/liquid-glass/cover.png").as_slice()));
-    assert!(decode_zip(&raw, allows_market_material(Some(&stable), false, entry)).is_err());
+    assert!(decode_zip(&raw, allows_market_material(Some(&stable), false))?.manifest.is_material());
     let id = "cayww.liquid-glass";
     assert_eq!(entry.id, id);
     assert_eq!(entry.author, "轻九九九（@cayww）");

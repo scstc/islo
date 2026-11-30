@@ -22,3 +22,7 @@
 ## Plugin settings
 
 - Plugin-provided settings use the host plugin badge and purple enabled/gray disabled switch; placement switches change only their placement preference. See [SDK settings design](docs/plugins/sdk-v1-design.md).
+
+## Mail and calendar compatibility
+
+- Put protocol-level authentication, connection, synchronization and parsing fixes in shared code; verify providers using the same protocol and existing configuration paths.

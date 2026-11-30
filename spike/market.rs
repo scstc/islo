@@ -38,27 +38,32 @@ fn official_index_path(channel: &str) -> String {
 
 #[cfg(not(test))]
 pub(super) fn official_index_url() -> Result<Url> {
-    let channel = if IS_PREVIEW_BUILD { "preview" } else { "stable" };
+    if IS_PREVIEW_BUILD {
+        index_url("preview")
+    } else {
+        stable_index_url()
+    }
+}
+
+#[cfg(not(test))]
+pub(super) fn stable_index_url() -> Result<Url> {
+    index_url("stable")
+}
+
+#[cfg(not(test))]
+fn index_url(channel: &str) -> Result<Url> {
     Ok(Url::parse(&format!(
         "https://gitee.com{}?ref=master",
         official_index_path(channel)
     ))?)
 }
 
-fn allows_market_material(index: Option<&Url>, preview_build: bool, entry: &Entry) -> bool {
+fn allows_market_material(index: Option<&Url>, preview_build: bool) -> bool {
     index.is_none_or(|index| {
-        if !is_https_host(index, "gitee.com") || index.query() != Some("ref=master") {
-            return false;
-        }
-        if preview_build {
-            return index.path() == official_index_path("preview");
-        }
-        // 正式集市只接受验收过的液态玻璃包。下载后仍须校验实际文件的大小与哈希。
-        index.path() == official_index_path("stable")
-            && entry.id == "cayww.liquid-glass"
-            && entry.version == "1.0.2"
-            && entry.size == 180301
-            && entry.sha256 == "01619b45b3ba6cf0a71c8d952c8a2aada5fad25379ced21e481784d561d197d8"
+        is_https_host(index, "gitee.com")
+            && index.query() == Some("ref=master")
+            && (index.path() == official_index_path("stable")
+                || (preview_build && index.path() == official_index_path("preview")))
     })
 }
 
@@ -207,8 +212,8 @@ impl Catalog {
         self.official_index.is_some()
     }
 
-    pub(super) fn allows_material(&self, entry: &Entry) -> bool {
-        allows_market_material(self.official_index.as_ref(), IS_PREVIEW_BUILD, entry)
+    pub(super) fn allows_material(&self) -> bool {
+        allows_market_material(self.official_index.as_ref(), IS_PREVIEW_BUILD)
     }
 
     fn parse(path: PathBuf, official_index: Option<Url>, bytes: &[u8]) -> Result<Self> {
@@ -259,7 +264,7 @@ impl Catalog {
         if raw.len() as u64 != entry.size || sha256(&raw) != entry.sha256 {
             return Err(fail("插件包大小或 SHA-256 与集市目录不一致"));
         }
-        let package = decode_zip(&raw, self.allows_material(entry))?;
+        let package = decode_zip(&raw, self.allows_material())?;
         if !entry.matches(&package.manifest) {
             return Err(fail("插件清单与集市目录不一致"));
         }
@@ -566,11 +571,11 @@ fn read_catalog_zip(path: &Path) -> Result<Vec<u8>> {
 
 fn supported(manifest: &Manifest, allow_material: bool) -> Result<()> {
     let material = manifest.is_material() && allow_material;
-    if (manifest.runtime != "js" && !manifest.is_page_shortcuts() && !manifest.is_wireless()
+    if (manifest.runtime != "js" && !manifest.is_page_shortcuts() && !manifest.is_wireless() && !manifest.is_mail_view()
         && manifest.appearance_kind().is_none() && !material)
         || manifest.entry.contains('/')
     {
-        return Err(fail("集市支持入口在包根目录的脚本插件、外观资源包、快捷切换插件和无线设备兼容包"));
+        return Err(fail("集市支持入口在包根目录的脚本插件、外观资源包、快捷切换插件、邮箱视图和无线设备兼容包"));
     }
     Ok(())
 }
@@ -591,13 +596,14 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
     supported(&manifest, allow_material)?;
     let canvas = manifest.has_capability("status.canvas");
     let font = manifest.has_capability("appearance.font");
+    let pet_body = manifest.has_capability("appearance.pet-body");
     if canvas && raw.len() as u64 > CANVAS_ZIP_LIMIT {
         return Err(fail("画布插件 ZIP 超过大小限制"));
     }
     if !canvas && !font && raw.len() as u64 > ZIP_LIMIT {
         return Err(fail("插件 ZIP 超过 832 KiB"));
     }
-    if !canvas && !font && zip.len() != 3 + manifest.data.len() {
+    if !canvas && !font && !pet_body && zip.len() != 3 + manifest.data.len() {
         return Err(fail("插件 ZIP 只能包含清单、入口、封面和声明的数据文件"));
     }
     let mut images = Vec::new();
@@ -618,6 +624,11 @@ fn decode_zip(raw: &[u8], allow_material: bool) -> Result<Package> {
     })?;
     let mut package = Package::from_entry(manifest, source, cover)?;
     package.data = data;
+    package.settings_info_rows()?;
+    package.read_pet_body(|name, limit| zip_bytes(&mut zip, name, limit))?;
+    if pet_body && zip.len() != 3 + package.pet_body_images.len() {
+        return Err(fail("吉祥物 ZIP 包含未声明的文件"));
+    }
     package.canvas_images = super::canvas_images::decode_all(images, |name, remaining| {
         zip_bytes(&mut zip, name, remaining)
     })?;
@@ -672,6 +683,7 @@ fn smoke(package: &Package) -> Result<()> {
     if package.manifest.runtime != "js" {
         return Ok(());
     }
+    package.check_file_drop_entry()?;
     let values: Values = package
         .manifest
         .settings
@@ -728,6 +740,8 @@ pub(super) fn test_project(path: &Path, mock_path: Option<&Path>) -> Result<Stri
             .map_err(|error| fail(&format!("{}：{error}\n{report}", path.display())))?;
         return Ok(heading);
     }
+    package.check_file_drop_entry()
+        .map_err(|error| fail(&format!("{}：{error}\n{report}", path.display())))?;
     let mut mock = mock_path
         .map(|path| serde_json::from_str::<devtools::MockInput>(&bounded(path, 2 * 1024 * 1024)?)
             .map_err(|error| fail(&format!("模拟输入 {} 无效：{error}", path.display()))))
@@ -880,7 +894,7 @@ fn move_new(tmp: &Path, path: &Path) -> io::Result<()> {
     })
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = target_path(path)?;
     let (tmp, mut file) = loop {
         let tmp = temporary_sibling(&path);
@@ -968,6 +982,12 @@ pub(super) fn pack(manifest_path: &Path, output: &Path) -> Result<()> {
     for (name, font) in &package.font_assets {
         zip.start_file(name, options)?;
         zip.write_all(font.bytes())?;
+    }
+    if let Some(super::appearance_assets::Pack::PetBody(body)) = package.appearance.get() {
+        for (name, bytes) in body.files() {
+            zip.start_file(name, options)?;
+            zip.write_all(bytes)?;
+        }
     }
     let raw = zip.finish()?.into_inner();
     decode_zip(&raw, true)?;

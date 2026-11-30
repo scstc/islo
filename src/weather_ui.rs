@@ -584,7 +584,7 @@ fn paint_forecast(c: &Card, snapshot: &weather::Snapshot, t: f32, lift: f32, pre
         let x = col(index);
         if index == 0 { c.fill(x - 24.0, 125.0, 48.0, 94.0, 9.0, Color32::from_white_alpha(9)); }
         let Some(day) = days.get(index) else { c.text(x, 172.0, "—", 12.0, W::Regular, theme::DIM, H::Center); continue; };
-        c.text(x, 135.0, locale.text(&day.label), 9.5, if index == 0 { W::Semibold } else { W::Regular }, if index == 0 { theme::WHITE } else { theme::GRAY }, H::Center);
+        c.text(x, 135.0, day.display_label(), 9.5, if index == 0 { W::Semibold } else { W::Regular }, if index == 0 { theme::WHITE } else { theme::GRAY }, H::Center);
         let date = day.date.get(5..10).map(|date| date.replace('-', "/")).unwrap_or_else(|| "--/--".into());
         c.text(x, 146.0, &date, 8.5, W::Regular, theme::DIM, H::Center);
         icon(c, x, 159.0, 17.0, weather::kind(day.code, true));
@@ -672,7 +672,7 @@ impl App {
                 if let Some(sun)=&snapshot.sun_times {snapshot.day=now>=sun.sunrise&&now<sun.sunset;}
             }
             self.weather.loading=self.weather_source.runtime.loading();
-            self.weather.error=self.weather_source.runtime.error.map(|e|e.text().to_string()).or_else(||if self.weather_source.client.is_none(){Some("尚未配置和风凭据，请到天气设置填写并测试。".into())}else if self.weather_source.config.location.is_none(){Some("请先选择和风城市，和风暂不支持自动定位。".into())}else{None});
+            self.weather.error=self.weather_source.runtime.error.map(|e|e.text().to_string()).or_else(||if self.weather_source.client.is_none(){Some(crate::tr!("尚未配置和风凭据，请到天气设置填写并测试。", "Enter and test your QWeather credentials in Weather settings.").into())}else if self.weather_source.config.location.is_none(){Some(crate::tr!("请先选择和风城市，和风暂不支持自动定位。", "Choose a QWeather city manually. Auto-detect is unavailable.").into())}else{None});
             return;
         }
         self.weather.poll(&self.settings.weather_city,enabled);
@@ -1132,7 +1132,7 @@ impl App {
         let selected_before=self.weather_source.selected;
         self.weather_source_settings(ui);
         // 本帧刚切换来源：上面已画的天气属于旧来源，丢弃这一帧重画，避免草稿里闪现默认源数据。
-        if self.weather_source.selected!=selected_before && applied {ui.ctx().request_discard("天气来源已切换");}
+        if self.weather_source.selected!=selected_before && applied {ui.ctx().request_discard(crate::tr!("天气来源已切换", "Weather source switched"));}
         ui.add_space(12.0);
         if self.weather_source.selected==crate::weather_source_ui::Provider::Qweather {
             self.qweather_city_settings(ui);return;

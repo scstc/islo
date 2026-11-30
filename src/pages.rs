@@ -284,7 +284,9 @@ impl App {
         } else {
             popup.fill(mute_x,82.0,mute_w,20.0,6.0,paint::mix(theme::BTN,theme::BTN_HOVER,if muted{1.0}else{hover}));
         }
-        popup.scaled(367.0,92.0,1.0-0.06*press).centered_text(367.0,92.0,if muted&&locale.is_english(){"Unmute"}else{locale.text(if muted{"恢复"}else{"静音"})},9.0,W::Semibold,theme::WHITE,H::Center);
+        let label=if muted{crate::tr!("恢复", "Unmute")}else{crate::tr!("静音", "Mute")};
+        let label_size=9.5*(24.0/popup.text_w(label,9.5,W::Semibold)).min(1.0);
+        popup.scaled(367.0,92.0,1.0-0.06*press).centered_text(367.0,92.0,label,label_size,W::Semibold,theme::WHITE,H::Center);
     }
 
     fn draw_music_lyrics(&mut self,c:&Card) {
@@ -292,6 +294,10 @@ impl App {
         let col=c.clipped(243.0,28.0,136.0,74.0);
         c.seg((233.0,32.0),(233.0,98.0),1.0,Color32::from_gray(35));
         if let Some(lyrics)=&self.ly.lyrics {
+            #[cfg(feature="sdk-js")]
+            let (active_ink,inactive_ink)=self.plugins.appearance_lyrics();
+            #[cfg(not(feature="sdk-js"))]
+            let (active_ink,inactive_ink)=(None,None);
             let current=if lyrics.synced {lyrics.index_at(self.lyric_position())}else{Some(0)};
             let target=current.unwrap_or(0);
             let id=egui::Id::new("music-lyrics-scroll");
@@ -305,7 +311,7 @@ impl App {
                 let distance=index as f32-position;
                 if distance.abs()>2.2 {continue;}
                 let active=current==Some(index);
-                let ink=if active {theme::WHITE}else{theme::GRAY};
+                let ink=if active {active_ink.unwrap_or(theme::WHITE)}else{inactive_ink.unwrap_or(theme::GRAY)};
                 let row=col.faded((1.0-distance.abs()*0.35).clamp(0.0,1.0));
                 let font=row.font(if active {12.0}else{10.0},if active {W::Semibold}else{W::Regular});
                 // 维语等从右往左的歌词：先按阅读顺序分行再逐行转换（#200）。
@@ -451,12 +457,12 @@ impl App {
                 self.settings.sit_remind = !self.settings.sit_remind;
                 self.settings.save();
                 self.confirm_health_reminder(crate::extras::HealthReminder::Sit);
-                self.say(if self.settings.sit_remind { "久坐提醒已打开" } else { "久坐提醒已关闭" });
+                self.say(if self.settings.sit_remind { crate::tr!("久坐提醒已打开", "Movement reminders on") } else { crate::tr!("久坐提醒已关闭", "Movement reminders off") });
             } else {
                 self.water.remind = !self.water.remind;
                 self.water.save();
                 self.confirm_health_reminder(crate::extras::HealthReminder::Water);
-                self.say(if self.water.remind { "喝水提醒已打开" } else { "喝水提醒已关闭" });
+                self.say(if self.water.remind { crate::tr!("喝水提醒已打开", "Water reminders on") } else { crate::tr!("喝水提醒已关闭", "Water reminders off") });
             }
         }
 
@@ -640,8 +646,8 @@ impl App {
 
         let (b, bc) = capsule(c, 43.0, 98.0, 62.0, 25.0, "sit-stand", Color32::from_rgb(24, 84, 52), Color32::from_rgb(30, 104, 64));
         paint::chair(&bc, 55.5, 110.5, 0.36, Color32::from_rgb(150, 230, 180));
-        bc.text(64.0, 114.0, locale.text("起身了"), size::BODY, W::Semibold, Color32::from_rgb(220, 244, 228), H::Left);
-        if b.on_hover_text(locale.text("确认已起身，重新计时")).clicked() { self.stood_up(); }
+        bc.text(64.0, 114.0, crate::tr!("起身了", "Stood up"), if crate::locale::is_english() {9.0} else {size::BODY}, W::Semibold, Color32::from_rgb(220, 244, 228), H::Left);
+        if b.on_hover_text(crate::tr!("确认已起身，重新计时", "Confirm you stood up and reset the timer")).clicked() { self.stood_up(); }
 
         // 右侧：与喝水同一个环，环心是椅子。
         Self::progress_ring(c, 292.0, 78.0, 33.0, 6.0, frac, Color32::from_rgb(16, 48, 32), if on { fill } else { Color32::from_gray(90) });
@@ -759,8 +765,9 @@ impl App {
             // 「添加」左边的「清空」：第一次点变红，3 秒内再点才真正清空。
             // 「确认」与「清空」同宽，不会挤到顶栏时间。
             let confirming = self.confirm_clear.is_some();
-            let label = if confirming { locale.text("确认") } else { locale.text("清空") };
-            let lw = c.text_w(locale.text("清空"), size::SMALL, W::Regular) + 16.0;
+            let label = if confirming { crate::tr!("确认", "Confirm") } else { crate::tr!("清空", "Clear") };
+            let lw = c.text_w(crate::tr!("清空", "Clear"), size::SMALL, W::Regular)
+                .max(c.text_w(crate::tr!("确认", "Confirm"), size::SMALL, W::Regular)) + 16.0;
             let base = if confirming { Color32::from_rgb(120, 28, 36) } else { theme::BTN };
             let hover = if confirming { Color32::from_rgb(150, 34, 44) } else { theme::BTN_HOVER };
             // 放在右下角：顶栏中间是日期时间，宽度随 12 小时制等设置变化。
@@ -893,8 +900,9 @@ impl App {
         if recent > 0 {
             let confirming = self.clip_confirm_clear.is_some_and(|at| self.t - at < 3.0);
             if !confirming { self.clip_confirm_clear = None; }
-            let label = if confirming { locale.text("确认") } else { locale.text("清空") };
-            let lw = c.text_w(locale.text("清空"), size::SMALL, W::Regular) + 16.0;
+            let label = if confirming { crate::tr!("确认", "Confirm") } else { crate::tr!("清空", "Clear") };
+            let lw = c.text_w(crate::tr!("清空", "Clear"), size::SMALL, W::Regular)
+                .max(c.text_w(crate::tr!("确认", "Confirm"), size::SMALL, W::Regular)) + 16.0;
             let base = if confirming { Color32::from_rgb(120, 28, 36) } else { theme::BTN };
             let hover = if confirming { Color32::from_rgb(150, 34, 44) } else { theme::BTN_HOVER };
             let x = 351.0 - lw;
@@ -1219,33 +1227,80 @@ impl App {
             c.text(46.0,91.0,&c.fit(&item.subject,10.5,W::Regular,120.0),10.5,W::Regular,Color32::from_gray(190),H::Left);
             c.text(46.0,108.0,if hidden{locale.text("已隐藏 · 点击查看")}else{locale.text("点击复制")},10.5,W::Regular,theme::DIM,H::Left);
             c.text(166.0,108.0,item.time.rsplit(' ').next().unwrap_or(&item.time),10.0,W::Regular,theme::GRAY,H::Right);
-            c.hit(42.0,38.0,128.0,16.0,"mail-code-source").on_hover_text(locale.format("来自：{0}\n{1}\n收件邮箱：{2}\n{3}",&[("0",format!("{}",item.from)),("1",format!("{}",item.subject)),("2",format!("{}",item.account)),("3",format!("{}",item.time))]));
-            if c.hit(40.0,56.0,132.0,38.0,("mail-code",item.uid)).on_hover_text(locale.format("复制 {0} 的验证码",&[("0",format!("{}",item.from))])).clicked(){if hidden{self.reveal_mail_code(raw);}else{cmds.push(Cmd::Copy(value.to_string()));self.code_copied(value);}}
+            c.hit(42.0,38.0,128.0,16.0,"mail-code-source").on_hover_text(crate::tr!("来自：{from}\n{subject}\n收件邮箱：{account}\n{time}", "From: {from}\n{subject}\nTo: {account}\n{time}"; from=item.from,subject=item.subject,account=item.account,time=item.time));
+            if c.hit(40.0,56.0,132.0,38.0,("mail-code",item.uid)).on_hover_text(crate::tr!("复制 {from} 的验证码", "Copy code from {from}"; from=item.from)).clicked(){if hidden{self.reveal_mail_code(raw);}else{cmds.push(Cmd::Copy(value.to_string()));self.code_copied(value);}}
         }
         use crate::mail_manage::{Action,Folder};
         let folder=self.mail.manage.folder();let trash=folder==Folder::Trash;
+        #[cfg(feature = "sdk-js")]
+        let extension = self.plugins.active_mail_view().map(|(id, layout)| (id.to_owned(), layout));
+        #[cfg(not(feature = "sdk-js"))]
+        let extension: Option<(String, crate::mail_manage_ui::MailView)> = None;
+        let mut selected = None;
+        if let Some((id, layout)) = &extension {
+            let accounts: Vec<_> = self.mail.accounts.iter().filter(|a| a.enabled).collect();
+            let current = self.mail.manage.view_account.as_ref().filter(|(owner, _)| owner == id)
+                .and_then(|(_, email)| accounts.iter().position(|a| a.email.eq_ignore_ascii_case(email)))
+                .map_or(0, |index| index + 1);
+            let mut index = current;
+            let y = 123.0;
+            for (x, label, delta, hint) in [(176.0, "‹", accounts.len(), crate::tr!("上一个邮箱", "Previous account")), (339.0, "›", 1, crate::tr!("下一个邮箱", "Next account"))] {
+                c.text(x + 8.0, y + 12.0, label, 12.0, W::Bold, theme::BLUE, H::Center);
+                if c.hit(x, y, 16.0, 16.0, ("mail-view-account-step", x as i32))
+                    .on_hover_text(hint).clicked()
+                {
+                    index = (current + delta) % (accounts.len() + 1);
+                }
+            }
+            let address = index.checked_sub(1).map(|i| accounts[i].email.clone());
+            let label = address.as_deref().map(|email| layout.aliases.get(&email.to_ascii_lowercase())
+                .map_or(email, String::as_str)).unwrap_or(crate::tr!("全部邮箱", "All accounts"));
+            c.text(267.0, y + 12.0, &c.fit(label, 9.0, W::Regular, 144.0), 9.0, W::Regular, theme::WHITE, H::Center);
+            let tooltip = crate::tr!("{address}（{index}/{total}）{from}", "{address} ({index}/{total}){from}";
+                address=address.as_deref().unwrap_or(crate::tr!("全部邮箱", "All accounts")),index=index+1,total=accounts.len()+1,
+                from=layout.start_date.map_or(String::new(), |date| crate::tr!(" · {date} 起", " · From {date}";)));
+            c.hit(193.0, y, 145.0, 16.0, "mail-view-account-current").on_hover_text(tooltip);
+            self.mail.manage.view_account = address.as_ref().map(|email| (id.clone(), email.clone()));
+            selected = address;
+        } else {
+            self.mail.manage.view_account = None;
+        }
+        let start = extension.as_ref().and_then(|(_, layout)| layout.start_date);
+        let in_scope = |item: &mail::Item| selected.as_ref().is_none_or(|email| item.account.eq_ignore_ascii_case(email))
+            && start.is_none_or(|date| item.received_unix
+                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                .is_some_and(|received| received.with_timezone(&chrono::Local).date_naive() >= date));
+        let show_unread = extension.as_ref().is_none_or(|(_, layout)| layout.show_unread);
         let list_bounds=self.mail_list_bounds();let list_x=list_bounds.left();let row_w=list_bounds.width()-12.0;
         let compact=code.is_none();let row_h=if compact{21.5}else{34.0};
-        let all_count=self.mail.recent.len();
-        let unread=self.mail.recent.iter().filter(|m|self.mail_seen(m,Folder::Inbox)==Some(false)).count();
+        let all_count=self.mail.recent.iter().filter(|m| in_scope(m)).count();
+        let unread=self.mail.recent.iter().filter(|m|in_scope(m)&&self.mail_seen(m,Folder::Inbox)==Some(false)).count();
         if trash{
-            c.text(list_x+6.0,47.0,&format!("{} {}",if self.settings.mail_sync_operations{locale.text("回收站")}else{locale.text("本机回收站")},self.mail.manage.trash.len()),10.5,W::Semibold,theme::WHITE,H::Left);
-            c.text(375.0,47.0,locale.text("返回邮件"),10.0,W::Regular,theme::BLUE,H::Right);
+            c.text(list_x+6.0,47.0,&format!("{} {}",if self.settings.mail_sync_operations{crate::tr!("回收站", "Trash")}else{crate::tr!("本机回收站", "Local trash")},self.mail.manage.trash.iter().filter(|m| in_scope(m)).count()),10.5,W::Semibold,theme::WHITE,H::Left);
+            c.text(375.0,47.0,crate::tr!("返回邮件", "Back"),10.0,W::Regular,theme::BLUE,H::Right);
             if c.hit(322.0,33.0,56.0,19.0,"mail-trash-back").clicked(){self.mail_toggle_trash();return;}
         }else{
             for (x,width,label,selected,id) in [
-                (list_x,52.0,locale.format("全部 {0}",&[("0",all_count.to_string())]),!self.mail.manage.unread_only,"mail-all"),
-                (list_x+56.0,52.0,locale.format("未读 {0}",&[("0",unread.to_string())]),self.mail.manage.unread_only,"mail-unread"),
+                (list_x,52.0,crate::tr!("全部 {all_count}", "All {all_count}";),!self.mail.manage.unread_only,"mail-all"),
+                (list_x+56.0,52.0,if show_unread {crate::tr!("未读 {unread}", "Unread {unread}";)}else{crate::tr!("未读", "Unread").into()},self.mail.manage.unread_only,"mail-unread"),
             ]{
                 if selected{c.fill(x,33.0,width,19.0,6.0,theme::BTN);}
                 c.text(x+width/2.0,47.0,&label,10.0,W::Semibold,if selected{theme::WHITE}else{theme::GRAY},H::Center);
                 if c.hit(x,33.0,width,19.0,id).on_hover_text(locale.text("当前加载的最近邮件")).clicked(){self.mail.manage.unread_only=id=="mail-unread";}
             }
-            c.text(307.0,46.0,if self.settings.mail_sync_operations{locale.text("同步")}else{locale.text("仅本机")},8.0,W::Regular,theme::DIM,H::Center);
-            let ready=self.mail.manage.pending.is_empty()&&self.mail.accounts.iter().any(|a|a.enabled&&self.mail.manage.data.contains_key(&(crate::mail::key(a),Folder::Inbox))&&self.mail.manage.identities.get(&crate::mail::key(a))==Some(a));
-            c.text(375.0,47.0,locale.text("全部已读"),10.0,W::Regular,if ready{theme::BLUE}else{theme::DIM},H::Right);
-            if c.hit(325.0,33.0,53.0,19.0,"mail-read-all").on_hover_text(if self.settings.mail_sync_operations{locale.text("将已连接邮箱的未读邮件全部标为已读")}else{locale.text("仅将岛仔当前加载的邮件标为已读，不更改邮箱")}).clicked()&&ready{
-                self.mail_manage_request(None,Folder::Inbox,Action::ReadAll);
+            c.text(307.0,46.0,if self.settings.mail_sync_operations{crate::tr!("同步", "Synced")}else{crate::tr!("仅本机", "Local only")},8.0,W::Regular,theme::DIM,H::Center);
+            let scope_ready = extension.is_none() || (selected.is_some() && start.is_none());
+            let ready=scope_ready&&self.mail.accounts.iter().any(|a|a.enabled
+                && selected.as_ref().is_none_or(|email| a.email.eq_ignore_ascii_case(email))
+                && self.mail_ready(&a.email,Folder::Inbox));
+            c.text(375.0,47.0,crate::tr!("全部已读", "Read all"),10.0,W::Regular,if ready{theme::BLUE}else{theme::DIM},H::Right);
+            let hint = if extension.is_some() && start.is_some() {crate::tr!("有日期筛选时不支持批量标记，请逐封操作", "With a date filter, mark each email individually")}
+                else if extension.is_some() && selected.is_none() {crate::tr!("请先选择具体邮箱", "Select an email account first")}
+                else if extension.is_some() && self.settings.mail_sync_operations {crate::tr!("将当前邮箱的未读邮件全部标为已读，并同步到邮箱", "Mark all messages in this account as read and sync to the server")}
+                else if self.settings.mail_sync_operations {crate::tr!("将已连接邮箱的未读邮件全部标为已读", "Mark all connected accounts as read")}
+                else {crate::tr!("仅将当前范围内岛仔已加载的邮件标为已读，不更改邮箱", "Mark loaded messages in this view as read on this device")};
+            if c.hit(325.0,33.0,53.0,19.0,"mail-read-all").on_hover_text(hint).clicked()&&ready{
+                self.mail_manage_request(selected.as_deref(),Folder::Inbox,Action::ReadAll);
             }
         }
         if !trash{
@@ -1257,7 +1312,7 @@ impl App {
             c.text(42.0,134.0,&c.fit(&locale.status(&self.mail.manage.message),8.0,W::Regular,125.0),8.0,W::Regular,theme::GRAY,H::Left);
             if c.hit(40.0,123.0,130.0,16.0,"mail-manage-status").on_hover_text(locale.format("{0}\n点击刷新邮件状态",&[("0",locale.status(&self.mail.manage.message))])).clicked(){self.mail_manage_request(None,folder,Action::Load);}
         }
-        let indices:Vec<_>=self.mail_rows().iter().enumerate().filter(|(_,m)|trash||!self.mail.manage.unread_only||self.mail_seen(m,folder)==Some(false)).map(|(i,_)|i).collect();
+        let indices:Vec<_>=self.mail_rows().iter().enumerate().filter(|(_,m)|in_scope(m)&&(trash||!self.mail.manage.unread_only||self.mail_seen(m,folder)==Some(false))).map(|(i,_)|i).collect();
         if indices.is_empty(){
             let message=locale.text(if !self.mail.manage.pending.is_empty(){"正在同步邮件…"}else if trash{"回收站为空"}else if self.mail.manage.unread_only{"没有未读邮件"}else{"还没有收到邮件"});
             c.text(list_x+6.0,80.0,message,11.0,W::Regular,theme::GRAY,H::Left);return;
@@ -1268,7 +1323,7 @@ impl App {
         content.set_opacity(c.painter.opacity());if !c.live{content.disable();}
         content.spacing_mut().item_spacing.y=0.0;content.spacing_mut().scroll.floating=false;content.spacing_mut().scroll.bar_width=4.0*c.s;
         content.visuals_mut().widgets.inactive.bg_fill=Color32::from_gray(80);
-        let scroll=egui::ScrollArea::vertical().id_salt(("mail-list-scroll",trash,self.mail.manage.unread_only)).max_height(list_bounds.height()*c.s).auto_shrink([false,false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show_rows(&mut content,row_h*c.s,indices.len(),|ui,range|{
+        let scroll=egui::ScrollArea::vertical().id_salt(("mail-list-scroll",trash,self.mail.manage.unread_only,selected.as_deref(),start)).max_height(list_bounds.height()*c.s).auto_shrink([false,false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show_rows(&mut content,row_h*c.s,indices.len(),|ui,range|{
             let rows:Vec<_>=range.map(|i|self.mail_rows()[indices[i]].clone()).collect();
             for raw in rows{
                 let item=self.display_mail(&raw);let hidden=self.mail_code_hidden(&raw);let seen=self.mail_seen(&raw,folder);
@@ -1393,8 +1448,8 @@ impl App {
         } else if let Some(code) = &item.code {
             let label = locale.format("验证码 {0}",&[("0",format!("{}",code))]);
             let w = c.text(46.0, y, &label, 13.0, W::Semibold, theme::GREEN, H::Left);
-            c.text(46.0 + w + 6.0, y, locale.text("点击复制"), 10.5, W::Regular, theme::DIM, H::Left);
-            let hit = c.hit(42.0, y - 14.0, w + 60.0, 24.0, ("mail-detail-code", item.uid));
+            c.text(46.0 + w + 6.0, y, crate::tr!("点击复制", "Click to copy"), 10.5, W::Regular, theme::DIM, H::Left);
+            let hit = c.hit(42.0, y - 14.0, w + 14.0 + c.text_w(crate::tr!("点击复制", "Click to copy"), 10.5, W::Regular), 24.0, ("mail-detail-code", item.uid));
             if hit.clicked() {
                 cmds.push(Cmd::Copy(code.clone()));
                 self.code_copied(code);

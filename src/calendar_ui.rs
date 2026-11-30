@@ -9,6 +9,11 @@ use std::collections::{BTreeMap, HashMap};
 const AGENDA_ROWS: usize = 7;
 const AGENDA_TOP: f32 = 53.0;
 const AGENDA_ROW_H: f32 = 22.0;
+const DAY_ROWS: usize = 4;
+fn short_weekday(day: NaiveDate) -> &'static str {
+    let labels = if crate::locale::is_english() {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]} else {["周一","周二","周三","周四","周五","周六","周日"]};
+    labels[day.weekday().num_days_from_monday() as usize]
+}
 
 pub(crate) struct State {
     pub month: NaiveDate,
@@ -119,8 +124,8 @@ fn calendar_today(env: &Env) -> NaiveDate {
 }
 
 fn event_time(event: &mail::Meeting, day: NaiveDate) -> String {
-    if event.all_day {"全天".into()}
-    else if event_day(event)!=Some(day) {"跨天".into()}
+    if event.all_day {crate::tr!("全天", "All day").into()}
+    else if event_day(event)!=Some(day) {crate::tr!("跨天", "Multi-day").into()}
     else {chrono::DateTime::from_timestamp(event.start,0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string()}
 }
 
@@ -138,13 +143,13 @@ fn featured_index(events:&[Entry<'_>],focus:Option<&str>,now:i64)->Option<usize>
 fn event_status(event:&mail::Meeting,now:i64,today:NaiveDate)->String {
     let left=event.start-now;
     if left>0 {
-        if event_day(event)!=Some(today){"待开始".into()}
-        else if left<60{"即将开始".into()}
-        else if left<3600{format!("{} 分钟后",(left+59)/60)}
-        else{format!("{} 小时后",(left+3599)/3600)}
-    }else if event.end.is_some_and(|end|end<=now){"已结束".into()}
-    else if event.end.is_some(){"进行中".into()}
-    else{"已开始".into()}
+        if event_day(event)!=Some(today){crate::tr!("待开始", "Upcoming").into()}
+        else if left<60{crate::tr!("即将开始", "Starting soon").into()}
+        else if left<3600{crate::tr!("{minutes} 分钟后", "In {minutes} min"; minutes=(left+59)/60)}
+        else{crate::tr!("{hours} 小时后", "In {hours} hr"; hours=(left+3599)/3600)}
+    }else if event.end.is_some_and(|end|end<=now){crate::tr!("已结束", "Ended").into()}
+    else if event.end.is_some(){crate::tr!("进行中", "In progress").into()}
+    else{crate::tr!("已开始", "Started").into()}
 }
 pub(crate) fn source_icon(c:&Card,source:Source<'_>,x:f32,y:f32,size:f32) {
     let rect=c.rect(x,y,size,size);
@@ -242,7 +247,8 @@ impl App {
         let events:Vec<_>=self.calendar_entries(self.calendar.view.day).into_iter()
             .filter(|entry|self.calendar.view.show_ended || !has_ended(entry.event,now)).collect();
         let featured=featured_index(&events,self.calendar.view.focus.as_deref(),now).is_some();
-        let max=events.len().saturating_sub(usize::from(featured)+4);
+        let upcoming=self.calendar_upcoming_entries(self.calendar.view.day,calendar_today(env),now);
+        let max=(events.len()+upcoming.len()).saturating_sub(usize::from(featured)+DAY_ROWS);
         Some((&mut self.calendar.view.first,max))
     }
 
@@ -324,6 +330,19 @@ impl App {
 
     pub(crate) fn calendar_entries(&self, day:NaiveDate)->Vec<Entry<'_>> {
         merge_entries(self.calendar_sources(calendar::month_start(day)).filter(|(event,_)|occurs_on(event,day)))
+    }
+
+    fn calendar_upcoming_entries(&self, day:NaiveDate, today:NaiveDate, now:i64)->Vec<(NaiveDate, Entry<'_>)> {
+        let month=calendar::month_start(day);
+        // 月末也可以用已有的日常同步结果补上次月日程。
+        let cached=self.calendar_work_events(None).into_iter()
+            .filter(|(event,_)|event_day(event).is_some_and(|date|calendar::month_start(date)!=month))
+            .map(|(event,provider)|(event,Source::Calendar(provider)));
+        let entries=merge_entries(self.calendar_sources(month).chain(cached).filter(|(event,_)|
+            !has_ended(event,now) && event_day(event).is_some_and(|date|date>day && date>=today)));
+        let mut upcoming:Vec<_>=entries.into_iter().filter_map(|entry|Some((event_day(entry.event)?,entry))).collect();
+        upcoming.sort_by_key(|(_,entry)|entry.event.start);
+        upcoming
     }
 
     fn agenda_entries(&self, today: NaiveDate) -> Vec<(NaiveDate, Entry<'_>)> {
@@ -421,7 +440,8 @@ impl App {
         }
         let column_width=17.0;
         let column_x=|i:usize|43.0+i as f32*column_width;
-        for (i,label) in [locale.text("一"),locale.text("二"),locale.text("三"),locale.text("四"),locale.text("五"),locale.text("六"),locale.text("日")].iter().enumerate(){c.centered_text(column_x(i),weekday_y,label,9.0,W::Regular,muted,H::Center);}
+        let week_labels=if crate::locale::is_english() {["M","T","W","T","F","S","S"]} else {["一","二","三","四","五","六","日"]};
+        for (i,label) in week_labels.iter().enumerate(){c.centered_text(column_x(i),weekday_y,label,9.0,W::Regular,muted,H::Center);}
         let grid=calendar::month_grid(self.calendar.view.month);
         let mut dots=HashMap::<NaiveDate,Vec<Source<'_>>>::new();
         for (event,source) in self.calendar_sources(self.calendar.view.month) {
@@ -462,8 +482,9 @@ impl App {
         events.sort_by_key(|entry|(has_ended(entry.event,now),!entry.event.all_day,entry.event.start));
         let mut connect=false;let mut add_local=false;let mut toggle_ended=false;
         let featured_index=featured_index(&events,focus.as_deref(),now);
-        let remaining_count=events.len()-usize::from(featured_index.is_some());
-        let max=remaining_count.saturating_sub(4);
+        let upcoming=self.calendar_upcoming_entries(day,today,now);
+        let remaining_count=events.len()+upcoming.len()-usize::from(featured_index.is_some());
+        let max=remaining_count.saturating_sub(DAY_ROWS);
         if scroll_to_focus {
             first=events.iter().enumerate().filter(|(index,_)|Some(*index)!=featured_index)
                 .position(|(_,entry)|focus.as_deref()==Some(entry_key(entry.event).as_str())).unwrap_or(0);
@@ -471,8 +492,18 @@ impl App {
         first=first.min(max);
         if featured_index.is_none() {
             let message=if self.calendar.view.loading && events.is_empty(){locale.text("正在获取日程…")}else if !self.calendar.view.error.is_empty() && events.is_empty(){locale.text("暂时无法获取日程")}else if !self.calendar.view.warning.is_empty() && events.is_empty(){locale.text("部分日程未同步")}else if ended_count>0 && events.is_empty(){locale.text("当天日程已结束")}else if events.is_empty(){locale.text("当天暂无日程")}else{locale.text("暂无待开始的定时日程")};
-            c.centered_text(286.0,if events.is_empty(){111.0}else{76.0},message,11.0,W::Semibold,theme::WHITE,H::Center);
-            if events.is_empty(){
+            let compact=!upcoming.is_empty();
+            c.centered_text(286.0,if events.is_empty() && !compact{111.0}else{76.0},message,11.0,W::Semibold,theme::WHITE,H::Center);
+            if events.is_empty() && compact {
+                let (button,b)=paint::capsule(c,214.0,93.0,70.0,20.0,"calendar-empty-add",theme::BTN,theme::BTN_HOVER);
+                b.centered_text(249.0,103.0,locale.text("＋ 添加日程"),9.0,W::Regular,theme::WHITE,H::Center);
+                if button.clicked(){add_local=true;}
+                if self.calendar_configs().is_empty(){
+                    c.centered_text(326.0,103.0,locale.text("连接日历"),9.0,W::Regular,muted,H::Center);
+                    if c.hit(290.0,93.0,72.0,20.0,"calendar-connect").clicked(){connect=true;}
+                }
+                c.text(169.0,123.0,crate::tr!("后续日程", "Upcoming events"),8.5,W::Semibold,accent,H::Left);
+            }else if events.is_empty(){
                 source_icon(c,Source::Calendar(None),275.0,70.0,22.0);
                 let (button,b)=paint::capsule(c,218.0,134.0,137.0,27.0,"calendar-empty-add",theme::BLUE,paint::mix(theme::BLUE,theme::WHITE,0.12));
                 b.centered_text(286.5,147.5,locale.text("＋ 添加日程"),10.5,W::Semibold,theme::WHITE,H::Center);
@@ -488,15 +519,17 @@ impl App {
             if c.hit(194.0,207.0,90.0,16.0,"calendar-toggle-ended").clicked(){toggle_ended=true;}
         }
         let mut clicked=None;let mut ignored=None;let mut edit_local=None;
-        let featured=featured_index.and_then(|i|events.get(i)).into_iter().map(|entry|(entry,true));
-        let remaining=events.iter().enumerate().filter(|(index,_)|Some(*index)!=featured_index).map(|(_,entry)|(entry,false)).skip(first).take(4);
-        for (i,(entry,featured)) in featured.chain(remaining).enumerate() {
+        let featured=featured_index.and_then(|i|events.get(i)).into_iter().map(|entry|(day,entry,true));
+        let remaining=events.iter().enumerate().filter(|(index,_)|Some(*index)!=featured_index).map(|(_,entry)|(day,entry,false))
+            .chain(upcoming.iter().map(|(date,entry)|(*date,entry,false))).skip(first).take(DAY_ROWS);
+        for (i,(date,entry,featured)) in featured.chain(remaining).enumerate() {
             let event=entry.event;
-            let (y,height,cy,size,mut x,icon_size)=if featured{(52.0,68.0,93.0,14.0,200.0,16.0)}else{let y=130.0+(i-usize::from(featured_index.is_some())) as f32*18.8;(y,18.8,y+8.0,10.2,235.0,13.0)};
-            let selected=focus.as_deref()==Some(entry_key(event).as_str());
-            let hit=c.hit(164.0,y,214.0,height,("calendar-event",entry_key(event)));
+            let (y,height,cy,size,mut x,icon_size)=if featured{(52.0,68.0,93.0,14.0,168.0,16.0)}else{let y=130.0+(i-usize::from(featured_index.is_some())) as f32*18.8;(y,18.8,y+8.0,10.2,204.0,13.0)};
+            let key=entry_key(event);
+            let selected=focus.as_deref()==Some(key.as_str());
+            let hit=c.hit(164.0,y,214.0,height,("calendar-event",&key));
             if selected || hit.hovered(){c.fill(164.0,y,214.0,height,5.0,Color32::from_gray(if selected{29}else{20}));}
-            let time=locale.status(&event_time(event,day));
+            let time=event_time(event,date);
             if featured {
                 c.centered_text(200.0,68.0,&time,23.0,W::Semibold,theme::WHITE,H::Left);
                 let status=locale.status(&event_status(event,now,today));
@@ -508,8 +541,15 @@ impl App {
                     let label=if event.all_day {locale.format("截至 {0}",&[("0",format!("{}",(end-chrono::Duration::seconds(1)).format("%m-%d")))])}else{locale.format("{0} 结束",&[("0",format!("{}",end.format(if end.date_naive()==day{"%H:%M"}else{"%m-%d %H:%M"})))])};
                     c.centered_text(200.0,110.0,&label,8.4,W::Regular,muted,H::Left);
                 }
-                c.seg((200.0,121.0),(371.0,121.0),0.6,Color32::from_gray(39));
-            }else{c.centered_text(200.0,cy,&c.fit(&time,8.7,W::Regular,33.0),8.7,W::Regular,if selected{accent}else{muted},H::Left);}
+                c.seg((167.0,121.0),(376.0,121.0),0.6,Color32::from_gray(39));
+            }else{
+                let time_x=if date==day {169.0}else{
+                    c.centered_text(169.0,cy,&date.format("%m/%d").to_string(),8.7,W::Semibold,accent,H::Left);
+                    x=236.0;
+                    201.0
+                };
+                c.centered_text(time_x,cy,&c.fit(&time,8.7,W::Regular,33.0),8.7,W::Regular,if selected{accent}else{muted},H::Left);
+            }
             let sources=entry.sources.iter().map(|source|source.label(locale)).collect::<Vec<_>>().join(" · ");
             let mut kinds=Vec::new();
             for source in &entry.sources {
@@ -532,17 +572,23 @@ impl App {
                 paint::close(c,366.0,cy,3.0,if button.hovered(){theme::WHITE}else{muted});
                 if button.clicked(){ignored=Some(event.clone());}
             }
-            if hit.on_hover_text(format!("{}\n{}\n{}",event.title,event.at,sources)).clicked(){clicked=Some(entry_key(event));}
+            if hit.on_hover_text(format!("{}\n{}\n{}",event.title,locale.status(&event.at),sources)).clicked(){clicked=Some((date,key));}
         }
-        if remaining_count>4 {c.text(376.0,218.0,&locale.format("列表 {0}–{1} / {2}",&[("0",format!("{}",first+1)),("1",format!("{}",(first+4).min(remaining_count))),("2",format!("{}",remaining_count))]),7.0,W::Regular,muted,H::Right);}
+        if remaining_count>DAY_ROWS {c.text(376.0,208.0,&crate::tr!("列表 {start}–{end} / {remaining_count}", "List {start}–{end} / {remaining_count}"; start=first+1,end=(first+DAY_ROWS).min(remaining_count)),7.0,W::Regular,muted,H::Right);}
         self.calendar.view.first=first;
         if toggle_ended{self.calendar.view.show_ended=!show_ended;self.calendar.view.first=0;}
-        if let Some(key)=clicked{self.calendar.view.focus=Some(key);}
+        if let Some((date,key))=clicked{
+            if date!=day {
+                self.select_calendar_day(date);
+                self.calendar.view.scroll_to_focus=true;
+            }
+            self.calendar.view.focus=Some(key);
+        }
         if let Some(uid)=edit_local{self.open_calendar_editor(Some(&uid));}
         if add_local{self.open_calendar_editor(None);}
         if let Some(event)=ignored{self.toggle_mail_event(&event);}
         // 从日程窗口「连接日历」进来：直接打开设置页的添加日历弹窗。
-        if connect {self.settings_tab=8;self.calendar.form.open=true;self.calendar.form.guide_open=true;self.open_settings();}
+        if connect {self.settings_tab=8;self.calendar.form.show_add_dialog();self.open_settings();}
     }
 
     fn draw_calendar_agenda(&mut self,c:&Card,today:NaiveDate,now:i64,accent:Color32,muted:Color32) {
@@ -552,8 +598,8 @@ impl App {
         let previous=month.checked_sub_months(one_month).filter(|date|*date>=calendar::month_start(today));
         c.centered_text(220.0,42.0,&locale.format("{0}年{1}月",&[("0",month.year().to_string()),("1",month.month().to_string())]),9.5,W::Regular,theme::GRAY,H::Center);
         for (date,x,label,hint) in [
-            (previous,171.0,"‹","上个月"),
-            (month.checked_add_months(one_month),269.0,"›","下个月"),
+            (previous,171.0,"‹",crate::tr!("上个月", "Previous month")),
+            (month.checked_add_months(one_month),269.0,"›",crate::tr!("下个月", "Next month")),
         ] {
             let color=if let Some(date)=date {
                 let button=c.hit(x-11.0,33.0,22.0,18.0,("agenda-month",label)).on_hover_text(locale.text(hint));
@@ -599,7 +645,7 @@ impl App {
             source_icon(c,entry.sources[0],174.0,cy-6.5,13.0);
             c.centered_text(194.0,cy,&c.fit(&event.title,10.5,W::Semibold,172.0),10.5,W::Semibold,if ended{muted}else{theme::WHITE},H::Left);
             let sources=entry.sources.iter().map(|source|source.label(locale)).collect::<Vec<_>>().join(" · ");
-            if row.on_hover_text(format!("{}\n{}\n{}",event.title,event.at,sources)).clicked(){
+            if row.on_hover_text(format!("{}\n{}\n{}",event.title,locale.status(&event.at),sources)).clicked(){
                 selected=Some((*day,key,ended));
             }
         }

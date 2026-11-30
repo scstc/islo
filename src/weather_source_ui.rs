@@ -151,7 +151,7 @@ impl State {
     fn choose_city(&mut self,location:Location){self.highlighted=self.results.iter().position(|l|l==&location).unwrap_or(0);self.query=location.position.label.clone();self.search_input=(self.query.clone(),self.province.trim().into());self.search_sent=true;self.city_choice=Some(location);}
     fn remember_city(&mut self,location:Location)->Result<bool,&'static str>{
         if self.config.saved.contains(&location){return Ok(false);}
-        if self.config.saved.len()>=crate::weather::MAX_CITIES{return Err("已保存 5 个城市，请先移除一个再添加。");}
+        if self.config.saved.len()>=crate::weather::MAX_CITIES{return Err(crate::tr!("已保存 5 个城市，请先移除一个再添加。", "Five cities saved. Remove one before adding another."));}
         let mut config=self.config.clone();config.saved.push(location);config.save().map_err(Error::text)?;self.config=config;Ok(true)
     }
     fn connection_status(&self,ui:&mut egui::Ui){
@@ -178,7 +178,7 @@ impl App {
             let Some(client)=source.tested.clone()else{return;};
             let Some(location)=source.city_choice.as_ref().or(source.picked.as_ref()).cloned()else{return;};
             config.host=client.host.clone();config.location=Some(location.clone());
-            if !config.saved.contains(&location){if config.saved.len()>=crate::weather::MAX_CITIES{source.message=Some(("已保存五个和风城市，请先删除一个。",true));return;}config.saved.push(location);}
+            if !config.saved.contains(&location){if config.saved.len()>=crate::weather::MAX_CITIES{source.message=Some((crate::tr!("已保存五个和风城市，请先删除一个。", "Five QWeather cities saved. Remove one first."),true));return;}config.saved.push(location);}
             // 按 Host 隔离凭据，新凭据保存失败时不触碰当前来源。
             let old_slot=config.credential.clone();
             config.credential=format!("{}-{}",client.host,chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());
@@ -195,7 +195,7 @@ impl App {
             self.weather=crate::weather::State::load(&self.settings.weather_city,self.settings.weather_position.as_ref());
         }
         source.config=config;source.displayed=source.selected;source.key.clear();source.invalidate();source.config_open=false;
-        source.message=Some(("已应用，天气与城市列表已切换到所选来源。",false));
+        source.message=Some((crate::tr!("已应用，天气与城市列表已切换到所选来源。", "Weather and cities now use the selected source."),false));
     }
 
     pub(crate) fn qweather_select_location(&mut self,location:Location){

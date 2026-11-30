@@ -1,8 +1,11 @@
 #[cfg(windows)]
-use super::market_state::MarketStatus;
+use super::market_state::{MarketStatus, MarketView};
 use super::*;
 use crate::{
-    extras::{settings_apply_style, settings_card, settings_control_row, settings_hint, settings_label},
+    extras::{
+        page_visibility_action, settings_apply_style, settings_card, settings_control_row,
+        settings_hint, settings_label, PAGE_VISIBILITY_ACTION_WIDTH, SETTINGS_SWITCH_W,
+    },
     paint::{self, Card, H},
     settings_theme::color,
     theme::{self, W},
@@ -11,6 +14,9 @@ use eframe::egui::{self, Color32};
 #[cfg(windows)]
 use std::sync::Arc;
 
+#[cfg(windows)]
+#[path = "market_browse_model.rs"]
+mod market_browse_model;
 #[cfg(windows)]
 #[path = "market_browse_ui.rs"]
 mod market_browse_ui;
@@ -43,6 +49,7 @@ struct SourceDialog {
     url: String,
     secret: String,
     error: String,
+    result: Option<&'static str>,
 }
 
 #[cfg(windows)]
@@ -215,20 +222,37 @@ fn ok_color(ui: &egui::Ui) -> Color32 {
 /// 插件提供的设置项，不论落在哪个设置页（待办、日程、外观材质……），标题旁都用它标出来源。
 /// 新增插件设置入口时也调用这里，不单独画。
 pub(crate) fn plugin_tag(ui: &mut egui::Ui) {
-        let locale = crate::i18n::locale(ui.ctx());
-    small_tag(ui, locale.text("插件"));
+    small_tag(ui, crate::tr!("插件", "Plugin"));
+}
+
+pub(crate) fn sidebar_plugin_tag(ui: &egui::Ui, row: egui::Rect) {
+    let (galley, fg, bg) = tag_style(ui, crate::tr!("插件", "Plugin"));
+    let size = galley.size() + egui::vec2(12.0, 2.0);
+    let center = egui::pos2(row.right() - 7.0 - size.x / 2.0, row.center().y);
+    paint_tag(ui, egui::Rect::from_center_size(center, size), galley, fg, bg);
 }
 
 /// 名称旁的小标签，例如「官方」「验收样例」「插件」。高度贴着文字，不撑高标题行。
 fn small_tag(ui: &mut egui::Ui, label: &str) {
+    let (galley, fg, bg) = tag_style(ui, label);
+    let size = galley.size() + egui::vec2(12.0, 2.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    paint_tag(ui, rect, galley, fg, bg);
+}
+
+fn tag_style(ui: &egui::Ui, label: &str) -> (std::sync::Arc<egui::Galley>, Color32, Color32) {
     let ctx = ui.ctx().clone();
     let fg = color(&ctx, Color32::from_rgb(215, 201, 252), Color32::from_rgb(91, 80, 140));
     let bg = color(&ctx, Color32::from_rgb(57, 49, 81), Color32::from_rgb(237, 232, 249));
     let galley = ui.fonts(|fonts| {
         fonts.layout_no_wrap(label.to_owned(), egui::FontId::proportional(10.5), fg)
     });
-    let size = galley.size() + egui::vec2(12.0, 2.0);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    (galley, fg, bg)
+}
+
+fn paint_tag(
+    ui: &egui::Ui, rect: egui::Rect, galley: std::sync::Arc<egui::Galley>, fg: Color32, bg: Color32,
+) {
     ui.painter().rect_filled(rect, 4.0, bg);
     let pos = rect.min + egui::vec2(6.0, 1.0);
     ui.painter().galley(pos, galley.clone(), fg);
@@ -251,7 +275,7 @@ fn clamped_text(ui: &mut egui::Ui, text: &str, size: f32, rows: usize, tint: Col
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     let height = ui.fonts(|fonts| fonts.row_height(&egui::FontId::proportional(size))) * rows as f32;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let clipped = galley.rows.len() >= rows && galley.text() != text;
+    let clipped = galley.elided;
     ui.painter().galley(rect.min, galley, tint);
     if clipped {
         response.on_hover_text(text);
@@ -381,29 +405,16 @@ fn segmented_counts(
     chosen.filter(|&index| index != selected)
 }
 
-/// 筛选用的圆角小标签。
-#[cfg(windows)]
-fn chip(ui: &mut egui::Ui, text: &str, on: bool) -> egui::Response {
-    let ctx = ui.ctx().clone();
-    let fill = if on { plugin_accent(ui) } else { card_color(ui) };
-    let text_color = if on { Color32::WHITE } else { muted_color(ui) };
-    let stroke = if on { plugin_accent(ui) } else { line_color(ui) };
-    let response = ui.add(
-        egui::Button::new(egui::RichText::new(text).size(12.0).color(text_color))
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0, stroke))
-            .corner_radius(11.0)
-            .min_size(egui::vec2(0.0, 22.0)),
-    );
-    let _ = ctx;
-    response
-}
-
 const PLUGIN_SWITCH_WIDTH: f32 = 38.0;
 
 /// 插件开关统一用紫色表示开启、灰色表示关闭。
 fn plugin_switch(ui: &mut egui::Ui, id: &str, on: bool, label: &str) -> bool {
-    let (_, rect) = ui.allocate_space(egui::vec2(PLUGIN_SWITCH_WIDTH, 22.0));
+    plugin_switch_sized(ui, id, on, label, egui::vec2(PLUGIN_SWITCH_WIDTH, 22.0))
+}
+
+fn plugin_switch_sized(ui: &mut egui::Ui, id: &str, on: bool, label: &str, size: egui::Vec2) -> bool {
+    let (_, rect) = ui.allocate_space(size);
+    let radius = size.y / 2.0;
     let response = ui.interact(
         rect,
         egui::Id::new(("settings-plugin-switch", id)),
@@ -420,18 +431,18 @@ fn plugin_switch(ui: &mut egui::Ui, id: &str, on: bool, label: &str) -> bool {
         Color32::from_rgb(203, 207, 214),
     );
     ui.painter()
-        .rect_filled(rect, 11.0, paint::mix(off, plugin_accent(ui), t));
+        .rect_filled(rect, radius, paint::mix(off, plugin_accent(ui), t));
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            13.0,
+            radius + 2.0,
             egui::Stroke::new(1.0, plugin_accent(ui)),
             egui::StrokeKind::Outside,
         );
     }
-    let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
+    let x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), t);
     ui.painter()
-        .circle_filled(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE);
+        .circle_filled(egui::pos2(x, rect.center().y), radius - 3.0, Color32::WHITE);
     response.on_hover_text(label).clicked()
 }
 
@@ -539,11 +550,17 @@ fn option_card(ui: &mut egui::Ui, title: &str, detail: &str, danger: bool) -> bo
 }
 
 #[cfg(windows)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PluginPage {
-    Market,
+    Market(MarketView),
     Mine,
-    TestMarket,
+}
+
+#[cfg(windows)]
+fn last_market_view(ui: &egui::Ui) -> MarketView {
+    ui.data(|data| data.get_temp::<MarketView>(egui::Id::new("settings-plugins-market-view")))
+        .filter(|view| view.is_read_only())
+        .unwrap_or(MarketView::Online)
 }
 
 /// 「开发者工具」入口：代码图标加正常字色，悬停变紫并出现下划线，一看就能点。
@@ -587,18 +604,19 @@ fn developer_link(ui: &mut egui::Ui) -> bool {
 }
 
 /// 设置归属在界面上的名字，顺序与设置侧栏一致。
-const OWNERS: [(&str, &str); 7] = [
-    ("appearance", "外观"),
-    ("pages", "页面管理"),
-    ("status", "独立功能"),
-    ("calendar", "日程"),
-    ("tasks", "待办与置物"),
-    ("quota", "AI 额度"),
-    ("wireless", "无线设备"),
-];
+fn owners() -> [(&'static str, &'static str); 8] {[
+    ("appearance", crate::tr!("外观", "Appearance")),
+    ("pages", crate::tr!("页面管理", "Pages")),
+    ("status", crate::tr!("独立功能", "Standalone features")),
+    ("calendar", crate::tr!("日程", "Calendar")),
+    ("tasks", crate::tr!("待办与置物", "Tasks and shelf")),
+    ("quota", crate::tr!("AI 额度", "AI Quota")),
+    ("wireless", crate::tr!("无线设备", "Wireless")),
+    ("mail", crate::tr!("邮箱", "Mail")),
+]}
 
 fn owner_label(owner: &str) -> Option<&'static str> {
-    OWNERS
+    owners()
         .iter()
         .find(|(key, _)| *key == owner)
         .map(|(_, label)| *label)
@@ -608,6 +626,7 @@ fn owner_settings_tab(owner: &str) -> usize {
     match owner {
         "calendar" => crate::app::PAGE_SETTINGS_TABS[crate::app::CALENDAR_PAGE],
         "quota" => crate::app::PAGE_SETTINGS_TABS[crate::app::QUOTA_PAGE],
+        "mail" => crate::app::PAGE_SETTINGS_TABS[crate::app::MAIL_PAGE],
         "pages" | "status" => crate::extras::SETTINGS_TAB_PAGES,
         "wireless" => crate::extras::SETTINGS_TAB_WIRELESS,
         "appearance" => crate::extras::SETTINGS_TAB_APPEARANCE,
@@ -617,25 +636,25 @@ fn owner_settings_tab(owner: &str) -> usize {
 
 fn standalone_settings_page(manifest: &Manifest) -> bool {
     manifest.owner == "status" && manifest.is_status_page()
-        && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)
-            || manifest.source_kind().is_some())
+        && (manifest.has_settings_content() || manifest.source_kind().is_some() || manifest.has_capability("codex.tasks")
+            || manifest.events.as_ref().is_some_and(|events| events.contains(&EventName::DeviceUse)))
 }
 
 // 官方面板按实际用途分组。其他清单字段保持原来的显示顺序。
 fn settings_section(id: &str, key: &str) -> (u8, &'static str) {
     match (id, key) {
-        ("daozai.gold", "unit" | "range" | "up_color") => (1, "报价"),
-        ("daozai.gold", "alert_usd" | "alert_cny") => (2, "价格提醒"),
-        ("daozai.live-pay", "salary" | "days" | "start" | "end") => (1, "薪资与班次"),
-        ("daozai.live-pay", "breaks") => (2, "休息时段"),
-        ("daozai.world-clock", "cities") => (1, "城市"),
-        ("daozai.days", "days") => (1, "我的日子"),
-        ("daozai.days", "show_holidays") => (2, "显示"),
+        ("daozai.gold", "unit" | "range" | "up_color") => (1, crate::tr!("报价", "Quotes")),
+        ("daozai.gold", "alert_usd" | "alert_cny") => (2, crate::tr!("价格提醒", "Price alerts")),
+        ("daozai.live-pay", "salary" | "days" | "start" | "end") => (1, crate::tr!("薪资与班次", "Pay and shifts")),
+        ("daozai.live-pay", "breaks") => (2, crate::tr!("休息时段", "Breaks")),
+        ("daozai.world-clock", "cities") => (1, crate::tr!("城市", "Cities")),
+        ("daozai.days", "days") => (1, crate::tr!("我的日子", "My dates")),
+        ("daozai.days", "show_holidays") => (2, crate::tr!("显示", "Display")),
         ("daozai.notes", "pin_mode")
         | ("daozai.live-pay", "pinned_show")
         | ("daozai.world-clock", "pinned_city")
-        | ("daozai.days", "pinned_day") => (3, "常驻内容"),
-        _ => (0, "设置"),
+        | ("daozai.days", "pinned_day") => (3, crate::tr!("常驻内容", "Pinned content")),
+        _ => (0, crate::tr!("设置", "Settings")),
     }
 }
 
@@ -676,7 +695,9 @@ fn row_separator(ui: &mut egui::Ui) {
 }
 
 #[cfg(all(windows, feature = "sdk-material"))]
-const CAPTURE_PERMISSION: &str = "读取岛体背后一小块屏幕画面，只在本机用于绘制材质，不保存、不上传；插件本身没有网络和文件权限。";
+fn capture_permission() -> &'static str {
+    crate::tr!("读取岛体背后一小块屏幕画面，只在本机用于绘制材质，不保存、不上传；插件本身没有网络和文件权限。", "Uses a small area behind the island to draw materials locally. Captures are neither stored nor uploaded, and the plugin has no network or file access.")
+}
 
 #[cfg(all(windows, feature = "sdk-material"))]
 fn material_name(ui: &egui::Ui, name: &str, selected: bool, active: bool) -> egui::RichText {
@@ -744,27 +765,47 @@ fn material_error(ui: &mut egui::Ui) {
 }
 
 impl LocalPlugins {
-    pub(crate) fn page_shortcut_settings(&self, ui: &mut egui::Ui, show: &mut bool) -> bool {
+    pub(crate) fn page_shortcut_settings(&self, ui: &mut egui::Ui, show: &mut bool, hide_arrows: &mut bool) -> bool {
         let locale = crate::i18n::locale(ui.ctx());
         if self.active_page_shortcut_colors().is_none() {
             return false;
         }
-        if plugin_setting_switch_row(
+        let display_changed = plugin_setting_switch_row(
             ui,
             "page-shortcuts-display",
             locale.text("快捷切换图标"),
             locale.text("在岛仔展开后的底部与页码点同排显示"),
             *show,
             true,
-        ) {
+        );
+        if display_changed {
             *show = !*show;
+        }
+        ui.separator();
+        let arrows_changed = plugin_setting_switch_row(
+            ui,
+            "page-shortcuts-hide-arrows",
+            crate::tr!("隐藏左右翻页箭头", "Hide page arrows"),
+            crate::tr!("显示快捷切换图标时生效", "Applies when shortcut icons are shown"),
+            *hide_arrows,
+            true,
+        );
+        if arrows_changed {
+            *hide_arrows = !*hide_arrows;
+        }
+        if display_changed || arrows_changed {
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
         }
         true
     }
 
     #[cfg(windows)]
-    pub(crate) fn wireless_settings(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn wireless_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        enhancement: &crate::bt::halo_component::Component,
+        wireless_on: bool,
+    ) {
         let locale = crate::i18n::locale(ui.ctx());
         let Some(record) = self
             .records
@@ -780,15 +821,44 @@ impl LocalPlugins {
         let version = format!("{} v{}", package.manifest.name, package.manifest.version);
         let error_id = ui.id().with("wireless-compat-enable-error");
         let mut toggle = false;
+        let mut enhancement_toggle = false;
+        let mut enhancement_update = false;
+        let component = enhancement.status();
+        let can_start = enabled && wireless_on;
 
         crate::extras::settings_label(ui, locale.text("设备兼容"));
         settings_card(ui, |ui| {
             toggle = plugin_setting_switch_row(
                 ui, WIRELESS_PLUGIN_ID, locale.text("启用兼容包"), &version, enabled, true,
             );
-            egui::CollapsingHeader::new(egui::RichText::new(locale.text("兼容接收器")).size(12.5))
-                .id_salt("wireless-compat-receivers")
-                .show(ui, |ui| {
+            ui.add_enabled_ui(can_start, |ui| {
+                enhancement_toggle = plugin_setting_switch_row(
+                    ui, "wireless-battery-component", crate::tr!("电量增强", "Battery reporting"),
+                    crate::tr!("自动读取已连接的 AirPods 和兼容接收器电量", "Automatically read battery levels for connected AirPods and compatible receivers"),
+                    can_start && component.enabled, true,
+                );
+            });
+            if can_start && component.enabled {
+                if let Some(error) = &component.error {
+                    settings_hint(ui, error);
+                }
+                if component.busy {
+                    settings_hint(ui, crate::tr!("正在准备 HaloBattery 采集组件…", "Preparing the HaloBattery component…"));
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        enhancement_update = ui.small_button(
+                            if component.installed { crate::tr!("检查组件更新", "Check for component updates") } else { crate::tr!("重试", "Retry") }
+                        ).clicked();
+                        if let Some(message) = component.update_message {
+                            settings_hint(ui, message);
+                        }
+                    });
+                }
+            }
+            if package.manifest.settings_info.is_some() {
+                settings_info::show(ui, package);
+            } else {
+                settings_info::folding_section(ui, crate::tr!("兼容接收器", "Compatible receivers"), true, |ui| {
                     let Ok(table) = package.wireless_table() else {
                         settings_hint(ui, locale.text("无法读取兼容接收器名单"));
                         return;
@@ -798,20 +868,12 @@ impl LocalPlugins {
                         ui,
                         &locale.format("此包补充识别 {0} 个 2.4G USB 接收器，可按 USB ID 核对。", &[("0", receivers.len().to_string())]),
                     );
-                    egui::Grid::new("wireless-compat-receiver-list")
-                        .num_columns(2)
-                        .min_row_height(18.0)
-                        .max_col_width((ui.available_width() - 90.0).max(100.0))
-                        .spacing([16.0, 6.0])
-                        .show(ui, |ui| {
-                            for ((vid, pid), name) in receivers {
-                                ui.add(egui::Label::new(egui::RichText::new(name).size(12.5)).wrap());
-                                settings_hint(ui, &format!("{vid:04X}:{pid:04X}"));
-                                ui.end_row();
-                            }
-                        });
+                    settings_info::draw_rows(ui, true, receivers.map(|((vid, pid), name)| {
+                        (name, format!("{vid:04X}:{pid:04X}"))
+                    }));
                 });
-            ui.hyperlink_to(locale.text("反馈设备适配"), WIRELESS_FEEDBACK_URL);
+            }
+            ui.hyperlink_to(crate::tr!("反馈设备适配", "Request device support"), WIRELESS_FEEDBACK_URL);
             if let Some(error) = ui.data(|data| data.get_temp::<Option<String>>(error_id).flatten()) {
                 settings_hint(ui, &error);
             }
@@ -827,6 +889,24 @@ impl LocalPlugins {
             ui.data_mut(|data| data.insert_temp(error_id, error));
             ui.ctx().request_repaint();
         }
+        if enhancement_toggle || enhancement_update {
+            let ctx = ui.ctx().clone();
+            let viewport = ctx.viewport_id();
+            let wake = move || {
+                ctx.request_repaint_of(viewport);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            };
+            if enhancement_toggle {
+                let error = enhancement.set_enabled(!component.enabled, true, wake).err();
+                ui.data_mut(|data| data.insert_temp(error_id, error));
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            } else if component.installed {
+                enhancement.check_update(wake);
+            } else {
+                enhancement.retry(wake);
+            }
+            ui.ctx().request_repaint();
+        }
     }
 
     pub fn card(&mut self, c: &Card) -> bool {
@@ -840,7 +920,7 @@ impl LocalPlugins {
         let (id, body) = cards.nth(self.card_index).unwrap();
         c.fill(42., 130., 335., 40., 9., theme::CARD);
         let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-        let has_settings = manifest.has_settings() || manifest.has_surface(Surface::IslandPinned);
+        let has_settings = manifest.has_settings_content();
         c.text(
             52.,
             145.,
@@ -928,10 +1008,45 @@ impl LocalPlugins {
     fn current_page(&self, ui: &egui::Ui, nothing_installed: bool) -> PluginPage {
         ui.data(|data| data.get_temp::<PluginPage>(egui::Id::new("settings-plugins-market")))
             .unwrap_or(if nothing_installed && self.invalid.is_empty() {
-                PluginPage::Market
+                PluginPage::Market(MarketView::Online)
             } else {
                 PluginPage::Mine
             })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn settings_scroll_id(&self, ui: &egui::Ui) -> egui::Id {
+        let page = self.current_page(ui, self.visible_ids().is_empty());
+        egui::Id::new(("settings-plugin-list-scroll", page))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn market_visible(&self, ui: &egui::Ui) -> bool {
+        self.current_page(ui, self.visible_ids().is_empty()) != PluginPage::Mine
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn market_return_top(
+        &self,
+        ui: &mut egui::Ui,
+        scroll: &egui::scroll_area::ScrollAreaOutput<()>,
+    ) {
+        let viewport = scroll.inner_rect;
+        let available = scroll.content_size.y - viewport.height();
+        let threshold = (viewport.height() * 0.65).max(200.0).min((available - 24.0).max(48.0));
+        if available < 48.0 || scroll.state.offset.y < threshold {
+            return;
+        }
+        let size = egui::vec2(98.0, 30.0);
+        let rect = egui::Rect::from_min_size(viewport.right_bottom() - size - egui::vec2(18.0, 14.0), size);
+        let button = egui::Button::new(egui::RichText::new(crate::tr!("↑  回到顶部", "↑  Back to top")).size(12.0))
+            .fill(card_color(ui))
+            .stroke(egui::Stroke::new(1.0, plugin_accent(ui)))
+            .corner_radius(8.0);
+        if ui.put(rect, button).clicked() {
+            egui::scroll_area::State::default().store(ui.ctx(), scroll.id);
+            ui.ctx().request_repaint();
+        }
     }
 
     /// 标题行右侧的「集市 / 已安装」切换条。已安装后面跟弱化的数量，有可更新的插件时带紫点。
@@ -955,12 +1070,17 @@ impl LocalPlugins {
                 &[false, updates > 0],
                 13.0,
             ) {
-                let page = if index == 0 { PluginPage::Market } else { PluginPage::Mine };
                 market_browse_ui::close_detail(ui);
-                if page == PluginPage::Market {
+                let page = if index == 0 {
+                    let view = last_market_view(ui);
                     forget_covers(ui);
-                    self.refresh_official_catalog();
-                }
+                    if let Err(error) = self.load_market_view(view, true) {
+                        self.notice = error.to_string();
+                    }
+                    PluginPage::Market(view)
+                } else {
+                    PluginPage::Mine
+                };
                 ui.data_mut(|data| data.insert_temp(key, page));
             }
         }
@@ -1006,18 +1126,23 @@ impl LocalPlugins {
             ui.add_space(4.0);
         }
         #[cfg(windows)]
-        if page != PluginPage::Mine {
-            match self.market(ui, page == PluginPage::Market) {
+        if let PluginPage::Market(view) = page {
+            ui.data_mut(|data| data.insert_temp(egui::Id::new("settings-plugins-market-view"), view));
+            match self.market(ui, view) {
                 market_browse_ui::MarketNav::Stay => {}
                 market_browse_ui::MarketNav::Mine => {
                     ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Mine));
                     ui.ctx().request_repaint();
                 }
-                market_browse_ui::MarketNav::Source { official } => {
+                market_browse_ui::MarketNav::Source(view) => {
                     forget_covers(ui);
                     self.notice.clear();
-                    let target = if official { PluginPage::Market } else { PluginPage::TestMarket };
-                    ui.data_mut(|data| data.insert_temp(page_id, target));
+                    if view.is_read_only() {
+                        if let Err(error) = self.load_market_view(view, true) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(view)));
                     ui.ctx().request_repaint();
                 }
             }
@@ -1027,7 +1152,7 @@ impl LocalPlugins {
             // 教程里的「从模板创建」「打开开发者工具」在集市页直接弹出，盖在教程上面。
             self.guide_drawer(ui);
             if self.developer_dialog(ui) {
-                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::TestMarket));
+                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(MarketView::Local)));
             }
             plugin_feedback(ui);
             return None;
@@ -1037,8 +1162,9 @@ impl LocalPlugins {
                 ui.strong(locale.text("还没有安装插件"));
                 settings_hint(ui, locale.text("装好后可以在这里管理。"));
                 #[cfg(windows)]
-                if ui.add(market_button(ui, locale.text("去插件集市"))).clicked() {
-                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market));
+                if ui.add(market_button(ui, crate::tr!("去插件集市", "Browse plugins"))).clicked() {
+                    let view = last_market_view(ui);
+                    ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(view)));
                 }
             });
         }
@@ -1050,7 +1176,7 @@ impl LocalPlugins {
                 .map(|package| package.manifest.owner.clone())
                 .unwrap_or_default()
         };
-        let mut groups: Vec<(String, Vec<String>)> = OWNERS
+        let mut groups: Vec<(String, Vec<String>)> = owners()
             .iter()
             .map(|(key, _)| ((*key).to_owned(), Vec::new()))
             .collect();
@@ -1126,11 +1252,11 @@ impl LocalPlugins {
                 );
             });
             if self.developer_dialog(ui) {
-                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::TestMarket));
+                ui.data_mut(|data| data.insert_temp(page_id, PluginPage::Market(MarketView::Local)));
             }
         }
         #[cfg(windows)]
-        self.detail_drawer(ui, true);
+        self.detail_drawer(ui, MarketView::Online);
         #[cfg(windows)]
         self.source_dialog(ui);
         #[cfg(all(windows, feature = "sdk-material"))]
@@ -1171,10 +1297,10 @@ impl LocalPlugins {
             "calendar" => calendar_on,
             "quota" => quota_on,
             "status" => !r.status_page_disabled,
-            "pages" | "wireless" | "appearance" => true,
+            "pages" | "wireless" | "appearance" | "mail" => true,
             _ => tasks_on,
         };
-        let has_settings = manifest.has_settings() || manifest.has_surface(Surface::IslandPinned);
+        let has_settings = manifest.has_settings_content();
         #[cfg(windows)]
         let has_source = manifest.source_kind().is_some();
         let key = egui::Id::new(("installed", &r.origin, id, &manifest.version));
@@ -1352,11 +1478,11 @@ impl LocalPlugins {
                     if storage && ui.button(locale.text("导出数据")).clicked() {
                         match crate::system::pick_folder_for(locale.text("选择插件备份文件夹")) {
                             Ok(Some(folder)) => self.notice = match self.export_storage(id, &folder) {
-                                Ok(path) => format!("数据已导出到 {}", path.display()),
+                                Ok(path) => crate::tr!("数据已导出到 {}", "Data exported to {}"; path.display()),
                                 Err(error) => error.to_string(),
                             },
                             Ok(None) => {}
-                            Err(_) => self.notice = "无法选择备份文件夹".into(),
+                            Err(_) => self.notice = crate::tr!("无法选择备份文件夹", "Unable to select a backup folder").into(),
                         }
                         ui.close_menu();
                     }
@@ -1364,9 +1490,9 @@ impl LocalPlugins {
                         match crate::system::pick_files_for(locale.text("选择要导入的插件数据备份"), false) {
                             Ok(files) => if let Some(path) = files.first() {
                                 self.notice = self.import_storage(id, path).map_or_else(
-                                    |error| error.to_string(), |_| "插件数据已导入".into());
+                                    |error| error.to_string(), |_| crate::tr!("插件数据已导入", "Plugin data imported").into());
                             },
-                            Err(_) => self.notice = "无法选择备份文件".into(),
+                            Err(_) => self.notice = crate::tr!("无法选择备份文件", "Unable to select a backup file").into(),
                         }
                         ui.close_menu();
                     }
@@ -1438,6 +1564,7 @@ impl LocalPlugins {
                 url,
                 secret: String::new(),
                 error: String::new(),
+                result: None,
             });
         });
     }
@@ -1470,26 +1597,28 @@ impl LocalPlugins {
                 ui.add(egui::Label::new(name).truncate());
                 settings_hint(ui, locale.text("仅在插件和所属页面均开启时刷新。"));
                 if let Some(grant) = grant {
-                    ui.label(locale.text("已授权读取"));
+                    ui.colored_label(ok_color(ui), egui::RichText::new(dialog.result.unwrap_or(crate::tr!("已授权", "Authorized"))).strong());
                     let target = match grant {
                         SourceGrant::File(path) => path.to_string_lossy(),
                         SourceGrant::Loopback(url) | SourceGrant::Https { url } => url.as_str().into(),
                         SourceGrant::HttpsSources { hosts, .. } => hosts.join("、").into(),
                     };
                     ui.add(egui::Label::new(target.as_ref()).truncate()).on_hover_text(target.as_ref());
+                } else if let Some(result) = dialog.result {
+                    settings_hint(ui, result);
                 }
                 match kind {
                     SourceKind::File => {
-                        pick = ui.button(locale.text("选择并授权读取文件…")).clicked();
-                        settings_hint(ui, locale.text("只读你选中的一个本地 UTF-8 文件。"));
+                        pick = ui.button(if grant.is_some() { crate::tr!("更换读取文件…", "Change file…") } else { crate::tr!("选择并授权读取文件…", "Choose and authorize a file…") }).clicked();
+                        settings_hint(ui, crate::tr!("只读你选中的一个本地 UTF-8 文件。", "Reads one local UTF-8 file you select."));
                     }
                     SourceKind::Loopback => {
                         ui.add(egui::TextEdit::singleline(&mut dialog.url)
                             .char_limit(2048).desired_width(385.0)
                             .hint_text("http://127.0.0.1:8080/status"));
                         approve = ui.add_enabled(!dialog.url.trim().is_empty(),
-                            egui::Button::new(locale.text("授权读取此地址"))).clicked();
-                        settings_hint(ui, locale.text("仅向填写的本机地址发送 GET 请求。"));
+                            egui::Button::new(if grant.is_some() { crate::tr!("更新授权", "Update access") } else { crate::tr!("授权读取此地址", "Grant access to this address") })).clicked();
+                        settings_hint(ui, crate::tr!("仅向填写的本机地址发送 GET 请求。", "GET requests are sent only to the local address entered."));
                     }
                     SourceKind::Https => {
                         let network = network.as_ref().unwrap();
@@ -1503,10 +1632,20 @@ impl LocalPlugins {
                             ui.label(&credential.label);
                             ui.add(egui::TextEdit::singleline(&mut dialog.secret)
                                 .password(true).char_limit(2048).desired_width(385.0));
+                            if let Some(url) = credential.exchange_url() {
+                                settings_hint(ui, crate::tr!("API 密钥用于向此地址换取并自动续期访问令牌。", "The API key is exchanged for an access token at this address and used to renew it."));
+                                ui.add(egui::Label::new(url).truncate()).on_hover_text(url);
+                            }
                         }
-                        approve = ui.add_enabled((multiple || !dialog.url.trim().is_empty())
-                            && (network.credential.is_none() || !dialog.secret.is_empty()),
-                            egui::Button::new(if multiple { locale.text("授权读取这些来源") } else { locale.text("授权读取此地址") })).clicked();
+                        if grant.is_none() || !multiple || network.credential.is_some() {
+                            let label = if grant.is_some() { crate::tr!("更新授权", "Update access") }
+                                else if multiple { crate::tr!("授权读取这些来源", "Grant access to these sources") }
+                                else { crate::tr!("授权读取此地址", "Grant access to this address") };
+                            approve = ui.add_enabled((multiple || !dialog.url.trim().is_empty())
+                                && (network.credential.is_none() || !dialog.secret.is_empty()),
+                                egui::Button::new(egui::RichText::new(label).color(Color32::WHITE))
+                                    .fill(plugin_accent(ui))).clicked();
+                        }
                     }
                 }
                 if !dialog.error.is_empty() {
@@ -1516,7 +1655,8 @@ impl LocalPlugins {
                     if grant.is_some() {
                         revoke = ui.button(locale.text("撤销授权")).clicked();
                     }
-                    close |= ui.button(locale.text("完成")).clicked();
+                    let label = if grant.is_some() || dialog.result.is_some() { crate::tr!("完成", "Done") } else { crate::tr!("取消", "Cancel") };
+                    close |= ui.button(label).clicked();
                 });
                 close
             });
@@ -1537,6 +1677,7 @@ impl LocalPlugins {
         };
         if let Some(changed) = changed {
             let draft = self.drafts.get(id).cloned();
+            dialog.result = None;
             dialog.error = changed.and_then(|grant| {
                 if approve && kind == SourceKind::Https {
                     self.set_source_grant_with_secret(id, grant, Some(&dialog.secret))
@@ -1549,6 +1690,7 @@ impl LocalPlugins {
                     self.drafts.insert(id.clone(), draft);
                 }
                 dialog.secret.clear();
+                dialog.result = Some(if revoke { "已撤销授权" } else { crate::tr!("授权成功", "Access granted") });
                 if revoke {
                     dialog.url = network.and_then(|network| network.url).unwrap_or_default();
                 }
@@ -1752,7 +1894,7 @@ impl LocalPlugins {
                         self.notice = match self.install(path) {
                             Ok(()) => {
                                 forget_covers(ui);
-                                "已安装。打开开关后开始运行。".into()
+                                crate::tr!("已安装。打开开关后开始运行。", "Installed. Enable the plugin to run it.").into()
                             }
                             Err(e) => e.to_string(),
                         };
@@ -1824,7 +1966,7 @@ impl LocalPlugins {
                 ui.add(
                     egui::Label::new(egui::RichText::new(&package.manifest.name).strong()).wrap(),
                 );
-                settings_hint(ui, locale.text(CAPTURE_PERMISSION));
+                settings_hint(ui, capture_permission());
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     close |= ui.button(locale.text("取消")).clicked();
@@ -1982,8 +2124,7 @@ impl LocalPlugins {
     pub(crate) fn settings_destination(&mut self, id: &str) -> Option<usize> {
         let record = self.records.get(id)?;
         let manifest = &record.package.as_ref()?.manifest;
-        self.focus = (record.enabled
-            && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)))
+        self.focus = (record.enabled && manifest.has_settings_content())
             .then(|| id.to_owned());
         (record.enabled || manifest.owner != "status").then(|| owner_settings_tab(&manifest.owner))
     }
@@ -2037,78 +2178,72 @@ impl LocalPlugins {
         self.source_dialog(ui);
     }
 
-    pub(crate) fn status_page_settings(&mut self, ui: &mut egui::Ui) -> Option<SettingsNavigation> {
-        let locale = crate::i18n::locale(ui.ctx());
-        let mut preferences = self.status_page_preferences()
-            .filter(|(_, _, enabled, _)| *enabled)
-            .peekable();
-        preferences.peek()?;
-
-        ui.add_space(12.0);
-        group_header(ui, locale.text("插件页面"), "");
-        let mut change = None;
-        let mut navigation = None;
-        plugin_list(ui, |ui| {
-            for (index, (id, name, _, page_on)) in preferences.enumerate() {
-                if index > 0 {
-                    row_separator(ui);
-                }
-                let manifest = &self.records[id].package.as_ref().unwrap().manifest;
-                let status_only = manifest.owner == "status";
-                let configurable = standalone_settings_page(manifest) || (!status_only
-                    && (manifest.has_settings() || manifest.has_surface(Surface::IslandPinned)));
-                let description = if status_only {
-                    locale.text("关闭后暂停这个插件的数据读取")
-                } else {
-                    locale.text("控制这个功能页在岛上显示")
+    pub(crate) fn status_page_settings(&mut self, ui: &mut egui::Ui, id: &str) -> Option<SettingsNavigation> {
+        let (_, name, _, page_on) = self.independent_status_page_preferences()
+            .find(|(plugin, _, enabled, _)| *plugin == id && *enabled)?;
+        let name = name.to_owned();
+        let manifest = &self.records[id].package.as_ref().unwrap().manifest;
+        let configurable = standalone_settings_page(manifest);
+        let hidden = self.status_page_settings_hidden(id);
+        let description = crate::tr!("关闭后隐藏功能页并暂停后台", "Turning this off hides the page and pauses background updates");
+        ui.vertical(|ui| {
+            let (switched, visibility_changed, jumped, settings) = ui.horizontal(|ui| {
+                let open_width = 42.0;
+                let settings_width = 58.0;
+                let text_width = ui.available_width() - open_width - SETTINGS_SWITCH_W - PAGE_VISIBILITY_ACTION_WIDTH - settings_width
+                    - 4.0 * ui.spacing().item_spacing.x;
+                let action = |ui: &mut egui::Ui, label: &str, width: f32, shown: bool| {
+                    if !shown {
+                        ui.allocate_space(egui::vec2(width, 26.0));
+                        return false;
+                    }
+                    ui.add_sized([width, 26.0], egui::Button::new(egui::RichText::new(label).size(12.0)).frame(false)).clicked()
                 };
-                let row = ui.push_id(("status-page-preference", id), |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(text_width.max(0.0));
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_max_width((ui.available_width() - 144.0).max(70.0));
-                            ui.horizontal(|ui| {
-                                ui.scope(|ui| {
-                                    ui.set_max_width((ui.available_width() - 44.0).max(20.0));
-                                    ui.add(egui::Label::new(name).truncate()).on_hover_text(name);
-                                });
-                                plugin_tag(ui);
-                            });
-                            settings_hint(ui, description);
+                        ui.scope(|ui| {
+                            let badge_width = if configurable { 0.0 } else { 44.0 };
+                            ui.set_max_width((ui.available_width() - badge_width).max(0.0));
+                            let title = egui::RichText::new(name.as_str()).size(13.0)
+                                .color(color(ui.ctx(), Color32::WHITE, Color32::from_rgb(30, 34, 41)));
+                            ui.add(egui::Label::new(title).truncate()).on_hover_text(name.as_str());
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let switched = plugin_switch(ui, id, page_on, name);
-                            let settings = configurable && ui.button(locale.text("设置")).clicked();
-                            let jumped = page_on && ui.button(locale.text("打开")).clicked();
-                            (switched, jumped, settings)
-                        })
-                        .inner
-                    })
-                    .inner
+                        if !configurable { plugin_tag(ui); }
+                    });
+                    let hint = egui::RichText::new(description).size(11.5)
+                        .color(color(ui.ctx(), Color32::from_gray(185), Color32::from_gray(82)));
+                    ui.add(egui::Label::new(hint).truncate()).on_hover_text(description);
                 });
-                if row.inner.0 {
-                    change = Some((id.to_owned(), !page_on));
-                }
-                if row.inner.1 {
-                    navigation = Some(SettingsNavigation::OpenStatus(id.to_owned()));
-                }
-                if row.inner.2 {
-                    navigation = Some(SettingsNavigation::Plugin(id.to_owned()));
-                }
+                let jumped = action(ui, crate::tr!("打开", "Open"), open_width, page_on);
+                let switched = plugin_switch_sized(ui, id, page_on, &name, egui::vec2(SETTINGS_SWITCH_W, 20.0));
+                let visibility_changed = if configurable {
+                    page_visibility_action(ui, page_on, hidden, true)
+                } else {
+                    ui.allocate_space(egui::vec2(PAGE_VISIBILITY_ACTION_WIDTH, 26.0));
+                    false
+                };
+                let settings = action(ui, crate::tr!("设置 ›", "Settings ›"), settings_width, configurable);
+                (switched, visibility_changed, jumped, settings)
+            }).inner;
+            let change = if switched { Some((!page_on, false)) }
+                else if visibility_changed { Some((false, !hidden)) }
+                else { None };
+            let error_id = ui.make_persistent_id(("status-page-preference-error", id));
+            if let Some((on, hidden)) = change {
+                let error = self.set_status_page_display(id, on, hidden)
+                    .err().map(|e| e.to_string()).unwrap_or_default();
+                ui.data_mut(|data| data.insert_temp(error_id, error));
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
             }
-        });
-        let error_id = ui.make_persistent_id("status-page-preference-error");
-        if let Some((id, on)) = change {
-            let error = self.set_status_page_enabled(&id, on)
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_default();
-            ui.data_mut(|data| data.insert_temp(error_id, error));
-            ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-        }
-        if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)).filter(|s| !s.is_empty()) {
-            settings_hint(ui, &error);
-        }
-        navigation
+            if let Some(error) = ui.data(|data| data.get_temp::<String>(error_id)).filter(|s| !s.is_empty()) {
+                settings_hint(ui, &error);
+            }
+            if settings { Some(SettingsNavigation::Plugin(id.to_owned())) }
+            else if jumped { Some(SettingsNavigation::OpenStatus(id.to_owned())) }
+            else { None }
+        }).inner
     }
 
     /// 插件设置显示在所属设置页，标题旁带「插件」小标。从「已安装」点路径过来时，
@@ -2123,8 +2258,7 @@ impl LocalPlugins {
             .filter(|(_, r)| {
                 r.enabled
                     && r.package.as_ref().is_some_and(|p| {
-                        p.manifest.owner == owner
-                            && (p.manifest.has_settings() || p.manifest.has_surface(Surface::IslandPinned))
+                        p.manifest.owner == owner && p.manifest.has_settings_content()
                     })
             })
             .map(|(id, _)| id.clone())
@@ -2138,16 +2272,39 @@ impl LocalPlugins {
             ui.push_id(&id, |ui| {
                 let card = ui.scope(|ui| {
                     ui.add_space(6.0);
-                    let header = ui.horizontal(|ui| {
-                        ui.strong(&self.records[&id].package.as_ref().unwrap().manifest.name);
-                        plugin_tag(ui);
+                    let collapsible = id == "daozai.days";
+                    let fold = ui.make_persistent_id("owner-settings-expanded");
+                    let focused = self.focus.as_deref() == Some(&id);
+                    let mut open = !collapsible || focused
+                        || ui.data(|data| data.get_temp::<bool>(fold)).unwrap_or(false);
+                    let header = ui.scope(|ui| {
+                        let mut draw = |ui: &mut egui::Ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&self.records[&id].package.as_ref().unwrap().manifest.name);
+                                plugin_tag(ui);
+                                if collapsible {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.button(if open { crate::tr!("收起", "Collapse") } else { crate::tr!("展开设置", "Show settings") }).clicked() {
+                                            open = !open;
+                                        }
+                                    });
+                                }
+                            });
+                        };
+                        if collapsible { settings_card(ui, draw); }
+                        else { draw(ui); }
                     }).response;
-                    if self.focus.as_deref() == Some(&id) {
+                    if focused {
                         header.scroll_to_me(Some(egui::Align::Min));
                         self.focus = None;
                         ui.data_mut(|data| data.insert_temp(flash_id, (id.clone(), now)));
                     }
-                    self.settings_form(ui, &id);
+                    if collapsible {
+                        ui.data_mut(|data| data.insert_temp(fold, open));
+                    }
+                    if open {
+                        self.settings_form(ui, &id);
+                    }
                 });
                 let flash = ui
                     .data(|data| data.get_temp::<(String, f64)>(flash_id))
@@ -2181,9 +2338,14 @@ impl LocalPlugins {
     fn settings_form(&mut self, ui: &mut egui::Ui, id: &str) {
         let locale = crate::i18n::locale(ui.ctx());
         let record = &self.records[id];
-        let manifest = &record.package.as_ref().unwrap().manifest;
+        let package = record.package.as_ref().unwrap();
+        let manifest = &package.manifest;
         let has_settings = manifest.has_settings();
         let supports_pinned = self.pinned_name(id).is_some();
+        #[cfg(windows)]
+        let device_use = manifest.declares_device_use().then(|| self.device_use_granted(id));
+        #[cfg(windows)]
+        let codex_tasks = manifest.has_capability("codex.tasks").then(|| self.codex_tasks_granted(id));
         let standalone = standalone_settings_page(manifest);
         let grouped = id == "daozai.days" || standalone;
         let mut sections = std::collections::BTreeMap::<_, Vec<_>>::new();
@@ -2194,7 +2356,7 @@ impl LocalPlugins {
         let mut submit = false;
         #[cfg(windows)]
         let mut authorize = false;
-        for ((_, heading), fields) in sections {
+        for ((section, heading), fields) in sections {
             if grouped {
                 settings_label(ui, locale.text(heading));
             }
@@ -2203,15 +2365,25 @@ impl LocalPlugins {
                     if grouped && index > 0 {
                         ui.separator();
                     }
-                    let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
-                    submit |= script_settings_ui::field_row(ui, id, field, value);
+                    if id == "daozai.days" && field.key == "pinned_day" {
+                        let days = drafts.get("days").and_then(|value| serde_json::from_str::<Vec<Values>>(value).ok())
+                            .unwrap_or_default();
+                        let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
+                        script_settings_ui::day_pin_row(ui, field, value, &days);
+                    } else {
+                        let value = drafts.entry(field.key.clone()).or_insert_with(|| field.default.clone());
+                        submit |= script_settings_ui::field_row(ui, id, field, value);
+                    }
                 }
-                match (id, heading) {
-                    ("daozai.gold", "价格提醒") => settings_hint(ui, locale.text("提醒价填 0 时关闭该提醒")),
-                    ("daozai.live-pay", "薪资与班次") => settings_hint(ui, locale.text("月薪填 0 表示未设置")),
+                match (id, section) {
+                    ("daozai.gold", 2) => settings_hint(ui, crate::tr!("提醒价填 0 时关闭该提醒", "Enter 0 to turn off the alert")),
+                    ("daozai.live-pay", 1) => settings_hint(ui, crate::tr!("月薪填 0 表示未设置", "Enter 0 to leave monthly pay unset")),
                     _ => {}
                 }
             });
+        }
+        if manifest.settings_info.is_some() {
+            settings_card(ui, |ui| settings_info::show(ui, package));
         }
         #[cfg(windows)]
         if record.source_kind().is_some() {
@@ -2225,7 +2397,7 @@ impl LocalPlugins {
                         ui.label(label);
                     }
                     if record.source_grant().is_some() {
-                        settings_hint(ui, locale.text("已授权"));
+                        ui.colored_label(ok_color(ui), crate::tr!("已授权", "Authorized"));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         authorize = ui.button(if record.source_grant().is_some() {
@@ -2235,6 +2407,17 @@ impl LocalPlugins {
                         }).clicked();
                     });
                 });
+                if record.source_grant().is_some() && record.network().is_some() {
+                    match self.source_fetch.get(id) {
+                        Some(fetch) if fetch.last_success.is_some() => {
+                            let time = fetch.last_success.as_ref().unwrap();
+                            settings_hint(ui, &crate::tr!("最近成功读取 {}", "Last read {}"; time.format("%m-%d %H:%M")));
+                        }
+                        Some(_) => { ui.colored_label(warn_color(ui), crate::tr!("暂未取到数据", "No data received yet")); }
+                        None if record.enabled && !record.status_page_disabled => settings_hint(ui, crate::tr!("等待读取", "Waiting for data")),
+                        None => {}
+                    }
+                }
                 if let Some(min) = record.network().and_then(|network| network.min_refresh_seconds) {
                     ui.separator();
                     let draft = drafts.entry(source_https::REFRESH_FIELD.into())
@@ -2251,6 +2434,31 @@ impl LocalPlugins {
         #[cfg(windows)]
         if authorize {
             self.open_source_dialog(ui, id);
+        }
+        #[cfg(windows)]
+        if device_use.is_some() || codex_tasks.is_some() {
+            settings_label(ui, crate::tr!("插件授权", "Plugin permissions"));
+            settings_card(ui, |ui| {
+                if let Some(granted) = device_use {
+                    if plugin_setting_switch_row(ui, "device-use-grant", crate::tr!("设备占用", "Device activity"),
+                        crate::tr!("申请读取摄像头和麦克风的占用状态及应用名称。", "Request camera and microphone usage and app names."), granted, true)
+                    {
+                        if let Err(error) = self.set_device_use_grant(id, !granted) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                }
+                if let Some(granted) = codex_tasks {
+                    if device_use.is_some() { ui.separator(); }
+                    if plugin_setting_switch_row(ui, "codex-tasks-grant", crate::tr!("Codex 任务", "Codex tasks"),
+                        crate::tr!("读取任务状态。使用共享连接时，可在岛上提交你明确选择的审批或答案。", "Read task status. A shared connection lets you submit your selected approval or answer from the island."), granted, true)
+                    {
+                        if let Err(error) = self.set_codex_tasks_grant(id, !granted) {
+                            self.notice = error.to_string();
+                        }
+                    }
+                }
+            });
         }
         if supports_pinned {
             settings_label(ui, locale.text("岛上常驻"));
@@ -2275,7 +2483,7 @@ impl LocalPlugins {
                 let notice = match self.save(id, values) {
                     Ok(()) => {
                         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                        "设置已保存".to_owned()
+                        crate::tr!("设置已保存", "Settings saved").to_owned()
                     }
                     Err(error) => error.to_string(),
                 };
@@ -2290,26 +2498,6 @@ impl LocalPlugins {
         if plugin_setting_switch_row(ui, &format!("{id}:pinned"), locale.text("在岛上常驻显示"), locale.text("岛收起时显示"), enabled, tagged) {
             if let Err(error) = self.set_pinned(id, !enabled) { self.notice = error.to_string(); }
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-        }
-    }
-
-    pub(crate) fn pinned_order_settings(&mut self, ui: &mut egui::Ui) {
-        let locale = crate::i18n::locale(ui.ctx());
-        if self.pinned.order.is_empty() { return; }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| { ui.strong(locale.text("岛上常驻插件")); plugin_tag(ui); });
-        let order = self.pinned.order.clone();
-        for (index, id) in order.iter().enumerate() {
-            ui.push_id(id, |ui| ui.horizontal(|ui| {
-                ui.label(self.pinned_name(id).unwrap_or(id));
-                let earlier = ui.add_enabled(index > 0, egui::Button::new(locale.text("上移"))).clicked();
-                let later = ui.add_enabled(index + 1 < order.len(), egui::Button::new(locale.text("下移"))).clicked();
-                if earlier || later {
-                    let target = if earlier { index - 1 } else { index + 1 };
-                    if let Err(error) = self.move_pinned(index, target) { self.notice = error.to_string(); }
-                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-                }
-            }));
         }
     }
 }

@@ -38,7 +38,7 @@ pub fn kind(code: u8, day: bool) -> Kind {
     }
 }
 
-/// WMO 天气代码 → 中文描述。
+/// WMO 天气代码 → 界面天气描述。
 pub fn describe(code: u8) -> &'static str {
     match code {
         0 => "晴",
@@ -78,6 +78,22 @@ pub struct Day {
     pub low: f32,
     pub code: u8,
     pub rain: u32,
+}
+
+impl Day {
+    pub fn display_label(&self) -> &str {
+        match self.label.as_str() {
+            "今天" => crate::tr!("今天", "Today"),
+            "周一" => crate::tr!("周一", "Mon"),
+            "周二" => crate::tr!("周二", "Tue"),
+            "周三" => crate::tr!("周三", "Wed"),
+            "周四" => crate::tr!("周四", "Thu"),
+            "周五" => crate::tr!("周五", "Fri"),
+            "周六" => crate::tr!("周六", "Sat"),
+            "周日" => crate::tr!("周日", "Sun"),
+            label => label,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

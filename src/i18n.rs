@@ -94,8 +94,12 @@ impl Locale {
     }
 }
 
-/// Helpers without an App reference read the owning egui context, never a process-global language.
-pub fn set_locale(ctx:&eframe::egui::Context,locale:Locale){ctx.data_mut(|data|data.insert_temp(eframe::egui::Id::new("islo-locale"),locale));}
+/// Keep the context locale authoritative. The upstream translation macro and
+/// context-free UI helpers use the same resolved preference.
+pub fn set_locale(ctx:&eframe::egui::Context,locale:Locale){
+    ctx.data_mut(|data|data.insert_temp(eframe::egui::Id::new("islo-locale"),locale));
+    crate::locale::set(if locale.is_english(){Language::English}else{Language::Chinese});
+}
 pub fn locale(ctx:&eframe::egui::Context)->Locale{ctx.data(|data|data.get_temp(eframe::egui::Id::new("islo-locale"))).unwrap_or(Locale::ZhCn)}
 
 pub fn locale_from_tag(tag:&str)->Locale {
@@ -136,6 +140,16 @@ mod tests {
             assert_eq!(names(source),names(translation),"Translation changed placeholders: {source}");
             assert!(!translation.chars().any(|ch|('\u{4e00}'..='\u{9fff}').contains(&ch)),"Untranslated catalog value: {source}");
         }
+    }
+    #[test]
+    fn context_locale_and_upstream_host_labels_switch_together() {
+        let ctx=eframe::egui::Context::default();
+        set_locale(&ctx,Locale::En);
+        assert_eq!(locale(&ctx),Locale::En);
+        assert_eq!(crate::tr!("设置","Settings"),"Settings");
+        set_locale(&ctx,Locale::ZhCn);
+        assert_eq!(locale(&ctx),Locale::ZhCn);
+        assert_eq!(crate::tr!("设置","Settings"),"设置");
     }
     #[test]
     fn merged_host_labels_follow_language_and_keep_plugin_names_verbatim(){

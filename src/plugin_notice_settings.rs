@@ -1,6 +1,6 @@
 use crate::app::App;
 use crate::extras::{settings_card, settings_control_row, settings_hint, settings_label};
-use crate::plugin_notice::{Bridge, Event};
+use crate::plugin_notice::{Bridge, Decision, Event};
 use eframe::egui;
 
 #[derive(Default)]
@@ -9,6 +9,7 @@ pub(crate) struct NoticeHost {
     source_id: String,
     source_name: String,
     message: String,
+    screen_locked: bool,
 }
 
 impl App {
@@ -34,7 +35,7 @@ impl App {
         {
             bridge.display(
                 self.settings.notifications,
-                self.settings.notification_preview,
+                self.settings.notification_preview && !self.plugin_notice_host.screen_locked,
             );
             for event in bridge.drain() {
                 self.receive_plugin_notice(event);
@@ -60,6 +61,22 @@ impl App {
         }
     }
 
+    pub(crate) fn set_plugin_notice_screen_locked(&mut self, locked: bool) {
+        if self.plugin_notice_host.screen_locked == locked {
+            return;
+        }
+        self.plugin_notice_host.screen_locked = locked;
+        if let Some(bridge) = &self.plugin_notice_host.bridge {
+            bridge.display(self.settings.notifications, self.settings.notification_preview && !locked);
+        }
+    }
+
+    pub(crate) fn submit_plugin_notice_decision(&mut self, source: &str, id: &str, decision: Decision) -> bool {
+        self.settings.notifications && self.settings.notification_preview
+            && !self.plugin_notice_host.screen_locked
+            && self.plugin_notice_host.bridge.as_ref().is_some_and(|bridge| bridge.decide(source, id, decision))
+    }
+
     pub(crate) fn plugin_notice_settings(&mut self, ui: &mut egui::Ui) {
         let locale = crate::i18n::locale(ui.ctx());
         let host = &mut self.plugin_notice_host;
@@ -73,7 +90,10 @@ impl App {
             };
             settings_hint(
                 ui,
-                locale.text("接入端可发送通知、更新状态并处理你点击的动作。关闭提醒会暂停接收，撤销全部授权会关闭本机接口。"),
+                crate::tr!(
+                    "接入端可更新状态并接收你在岛上确认的操作。显示通知正文后，可处理接入端发来的审批和提问。",
+                    "Connected apps can update their status and receive actions you confirm on the island. Enable notification previews to handle approval requests and questions."
+                ),
             );
             for source in bridge.sources() {
                 ui.push_id(&source.id, |ui| {
@@ -84,7 +104,7 @@ impl App {
                         if ui.button(locale.text("复制凭据路径")).clicked() {
                             let path = bridge.connection_file(&source.id);
                             ui.ctx().copy_text(path.to_string_lossy().into_owned());
-                            host.message = "已复制凭据文件路径".into();
+                            host.message = crate::tr!("已复制凭据文件路径", "Credentials path copied").into();
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(egui::Label::new(&source.name).truncate())
@@ -118,7 +138,7 @@ impl App {
                         Ok(()) => {
                             host.source_id.clear();
                             host.source_name.clear();
-                            "已授权。将凭据文件路径交给接入端。".into()
+                            crate::tr!("已授权。将凭据文件路径交给接入端。", "Access granted. Share the credentials file path with the connected app.").into()
                         }
                         Err(error) => error,
                     };
@@ -127,7 +147,7 @@ impl App {
                 host.message = match bridge.revoke(&id) {
                     Ok(()) => {
                         revoke = Some(id);
-                        "已撤销授权".into()
+                        crate::tr!("已撤销授权", "Access revoked").into()
                     }
                     Err(error) => error,
                 };
@@ -142,7 +162,7 @@ impl App {
         if let Some(bridge) = &self.plugin_notice_host.bridge {
             bridge.display(
                 self.settings.notifications,
-                self.settings.notification_preview,
+                self.settings.notification_preview && !self.plugin_notice_host.screen_locked,
             );
         }
     }

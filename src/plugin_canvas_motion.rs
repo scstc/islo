@@ -18,7 +18,7 @@ use crate::{
     pet_expressions::ExpressionSheets,
     plugin_canvas::{
         live::{Burst, Hit, LoopKind},
-        Align, Canvas, Color, Kind, Node, Num, Paint, Style,
+        Align, Canvas, Color, Fit, Kind, Node, Num, Paint, Style,
     },
 };
 use chrono::{DateTime, Utc};
@@ -37,6 +37,7 @@ pub(crate) struct LiveOptions {
     pub revision: u64,
     pub allow_action: bool,
     pub interactive: bool,
+    pub pinned_elapsed: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -74,7 +75,6 @@ struct Roll {
     at: f64,
 }
 
-#[cfg(test)]
 pub(crate) fn draw_live(
     c: &Card<'_>,
     id: &str,
@@ -82,7 +82,7 @@ pub(crate) fn draw_live(
     area: Rect,
     theme: CanvasTheme,
     options: LiveOptions,
-    image: impl FnMut(&str) -> Option<(egui::TextureId, Vec2)>,
+    image: impl FnMut(&str, Vec2, Fit) -> Option<(egui::TextureId, Vec2)>,
 ) -> LiveResult {
     draw_live_with_pet(c, id, canvas, area, theme, options, None, image)
 }
@@ -95,22 +95,7 @@ pub(crate) fn draw_live_with_pet(
     theme: CanvasTheme,
     options: LiveOptions,
     sheets: Option<Arc<ExpressionSheets>>,
-    image: impl FnMut(&str) -> Option<(egui::TextureId, Vec2)>,
-) -> LiveResult {
-    draw_live_frame(c, id, canvas, area, theme, options, sheets, None, image)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_live_frame(
-    c: &Card<'_>,
-    id: &str,
-    canvas: &Arc<Canvas>,
-    area: Rect,
-    theme: CanvasTheme,
-    options: LiveOptions,
-    sheets: Option<Arc<ExpressionSheets>>,
-    pinned_elapsed: Option<Duration>,
-    image: impl FnMut(&str) -> Option<(egui::TextureId, Vec2)>,
+    image: impl FnMut(&str, Vec2, Fit) -> Option<(egui::TextureId, Vec2)>,
 ) -> LiveResult {
     let input = Input {
         c,
@@ -177,7 +162,7 @@ pub(super) fn draw_live_frame(
         let frame_needs_work = needs_work(&prepared.nodes, options.interactive);
         let tip = if frame_needs_work {
             let nodes = &mut Arc::make_mut(&mut prepared).nodes;
-            if let Some(elapsed) = pinned_elapsed {
+            if let Some(elapsed) = options.pinned_elapsed {
                 looping = pinned_text_flow(c, nodes, Transform::new(c.s), area.width(), elapsed);
             }
             state.effects(

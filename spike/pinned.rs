@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "pinned_payroll.rs"]
+mod payroll;
+
 const ORDER_LIMIT: u64 = 64 * 1024;
 const ROTATION: Duration = Duration::from_secs(8);
 const MASKED_VALUE: &str = "••••";
@@ -25,6 +28,7 @@ pub(super) struct Pinned {
     #[serde(default)]
     sensitive: bool,
     canvas: Option<Slides>,
+    side_canvas: Option<Slide>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -100,7 +104,7 @@ impl Pinned {
             return !slides.all().is_empty() && self.text.is_none()
                 && self.value.is_none() && self.icon.is_none();
         }
-        self.text.as_deref().is_some_and(|text| valid_text(text, 12))
+        self.side_canvas.is_none() && self.text.as_deref().is_some_and(|text| valid_text(text, 12))
             && self.value.as_ref().is_none_or(|value| match value {
                 PinnedValue::Text(text) => valid_text(text, 24),
                 PinnedValue::Number(number) => number.is_finite(),
@@ -114,7 +118,7 @@ impl Pinned {
             if !package.manifest.has_capability("status.canvas") {
                 return Err(fail("常驻画布需要声明 status.canvas"));
             }
-            for slide in slides.all() {
+            for slide in slides.all().iter().chain(self.side_canvas.iter()) {
                 slide.canvas.validate_images(|name| package.canvas_images.contains_key(name))
                     .map_err(|error| fail(&error))?;
             }
@@ -193,10 +197,12 @@ impl Pinned {
             plugin: String::new(),
             images: BTreeMap::new(),
             slide: self.canvas.as_ref().filter(|_| !hide).map(|slides| slides.all()[index].clone()),
+            side_slide: self.side_canvas.as_ref().filter(|_| !hide).cloned(),
             slide_width: self.canvas.as_ref().map(|slides| {
                 slides.all().iter().map(|slide| slide.width).fold(0.0, f32::max)
             }),
             elapsed: Duration::ZERO,
+            preview: false,
         };
         (
             display,
@@ -214,13 +220,18 @@ pub(crate) struct PinnedDisplay {
     pub(crate) plugin: String,
     images: super::canvas_images::CanvasImages,
     slide: Option<Slide>,
+    side_slide: Option<Slide>,
     slide_width: Option<f32>,
     elapsed: Duration,
+    preview: bool,
 }
 
 impl PinnedDisplay {
     pub(crate) fn measure_width(&mut self, ui: &eframe::egui::Ui) {
-        if let Some(slide) = &self.slide {
+        let now = chrono::Utc::now();
+        if let Some(counter) = self.payroll_counter(now) {
+            self.slide_width = Some(payroll::width(ui, counter, now));
+        } else if let Some(slide) = &self.slide {
             if slide.fit_width {
                 self.slide_width = Some(plugin_canvas_ui::pinned_content_width(ui, &slide.canvas, slide.width));
             }
@@ -237,11 +248,39 @@ impl PinnedDisplay {
         self.slide_width.map_or(available, |width| width.min(available))
     }
 
+    pub(crate) fn side_width(&self, available: f32) -> f32 {
+        self.side_slide.as_ref().map_or_else(|| self.width(available), |slide| slide.width.min(available))
+    }
+
+    fn canvas_for_dock(&self, vertical: bool) -> Option<&Slide> {
+        if vertical {
+            self.side_slide.as_ref().or(self.slide.as_ref())
+        } else {
+            self.slide.as_ref()
+        }
+    }
+
     pub(crate) fn caption(&self) -> String {
         self.value.as_ref().map_or_else(
             || self.text.clone(),
             |value| format!("{}  {value}", self.text),
         )
+    }
+
+    fn payroll_counter(&self, now: chrono::DateTime<chrono::Utc>) -> Option<&crate::plugin_canvas::live::Counter> {
+        use crate::plugin_canvas::{live::Binding, Kind};
+        if self.plugin != "daozai.live-pay" {
+            return None;
+        }
+        let canvas = &self.slide.as_ref()?.canvas;
+        let Binding::Counter { counter } = canvas.binds.get("cash")? else {
+            return None;
+        };
+        (counter.decimals == 2
+            && (0.0..=10_000_000.0).contains(&counter.sample(now.timestamp()).0)
+            && canvas.nodes.iter().any(|node| {
+                node.roll && matches!(&node.kind, Kind::Text { text, .. } if text == "{cash}")
+            })).then_some(counter)
     }
 
     pub(crate) fn draw(
@@ -252,25 +291,51 @@ impl PinnedDisplay {
         width: f32,
         vertical: bool,
         theme: CanvasTheme,
-    ) -> bool {
+    ) -> (bool, Option<Duration>, bool) {
+        self.draw_at(card, x, y, width, vertical, theme, chrono::Utc::now())
+    }
+
+    fn draw_at(
+        &self,
+        card: &crate::paint::Card,
+        x: f32,
+        y: f32,
+        width: f32,
+        vertical: bool,
+        theme: CanvasTheme,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> (bool, Option<Duration>, bool) {
         use crate::{
             app,
             paint::{self, H},
             theme::{self, W},
         };
-        if width <= 0.0 { return false; }
-        let click = card.hit(x - width / 2.0, y - 11.0, width, 22.0,
+        if width <= 0.0 { return (false, None, false); }
+        let dedicated_side = vertical && self.side_slide.is_some();
+        let payroll = if dedicated_side { None } else { self.payroll_counter(now) };
+        let height = if vertical && payroll.is_some() { 42.0 } else { 22.0 };
+        let click = card.live && card.hit(x - width / 2.0, y - height / 2.0, width, height,
             ("plugin-pinned", self.plugin.as_str())).clicked();
-        if let Some(slide) = &self.slide {
-            let natural = if slide.fit_width { self.slide_width.unwrap_or(slide.width) } else { slide.width };
+        if let Some(counter) = payroll {
+            let (repaint, animating) = payroll::draw(card, x, y, width, vertical, theme, counter, now);
+            return (click, repaint, animating);
+        }
+        if let Some(slide) = self.canvas_for_dock(vertical) {
+            let natural = if slide.fit_width && !dedicated_side {
+                self.slide_width.unwrap_or(slide.width)
+            } else {
+                slide.width
+            };
             let scrolling = slide.fit_width && plugin_canvas_ui::has_pinned_text_flow(&slide.canvas.nodes);
             let canvas_width = if !vertical || scrolling { natural.min(width) } else { natural };
             let card = if vertical { card.scaled(x, y, (width / canvas_width).min(1.0)) } else { card.clone() };
             let area = card.rect(x - canvas_width / 2.0, y - 11.0, canvas_width, 22.0);
-            plugin_canvas_ui::draw_pinned(&card, &format!("{}:pinned", self.plugin), &slide.canvas, area, theme, self.elapsed, |name| {
-                self.images.get(name)?.texture(card.ui.ctx(), name)
-            });
-            return click;
+            let surface = if self.preview { "pinned-preview" } else { "pinned" };
+            let (repaint, animating) =
+                plugin_canvas_ui::draw_pinned(&card, &format!("{}:{surface}", self.plugin), &slide.canvas, area, theme, self.elapsed, |name, pixels, fit| {
+                    self.images.get(name)?.texture(card.ui.ctx(), name, pixels, fit)
+                });
+            return (click, repaint, animating);
         }
         let icon = self.icon.map(|icon| match icon {
             PinnedIcon::Clock => app::FOCUS_PAGE,
@@ -341,7 +406,7 @@ impl PinnedDisplay {
                 H::Left,
             );
         }
-        click
+        (click, None, false)
     }
 }
 
@@ -458,16 +523,31 @@ impl LocalPlugins {
         suppressed: bool,
     ) -> (Vec<PinnedDisplay>, Option<Duration>) {
         let (mut displays, update) = self.pinned.displays(suppressed, Instant::now(), chrono::Utc::now());
-        displays.retain_mut(|display| {
-            if display.slide.is_some() {
-                let Some(package) = self.records.get(&display.plugin).and_then(|record| record.package.as_ref()) else {
-                    return false;
-                };
-                display.images.clone_from(&package.canvas_images);
-            }
-            true
-        });
+        displays.retain_mut(|display| self.attach_pinned_images(display));
         (displays, update)
+    }
+
+    fn attach_pinned_images(&self, display: &mut PinnedDisplay) -> bool {
+        if display.slide.is_some() {
+            let Some(package) = self.records.get(&display.plugin).and_then(|record| record.package.as_ref()) else {
+                return false;
+            };
+            display.images.clone_from(&package.canvas_images);
+        }
+        true
+    }
+
+    pub(crate) fn pinned_preview(&self, id: &str, ui: &eframe::egui::Ui) -> Option<PinnedDisplay> {
+        let (mut display, _) = self.pinned.output.get(id)?.display_slide(chrono::Utc::now(), 0);
+        display.plugin = id.into();
+        display.preview = true;
+        if !self.attach_pinned_images(&mut display) { return None; }
+        display.measure_width(ui);
+        Some(display)
+    }
+
+    pub(crate) fn pinned_items(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.pinned.order.iter().filter_map(|id| self.pinned_name(id).map(|name| (id.as_str(), name)))
     }
 
     pub(super) fn pinned_name(&self, id: &str) -> Option<&str> {
@@ -497,12 +577,6 @@ impl LocalPlugins {
         self.pinned.save(&self.dir, order)
     }
 
-    pub(super) fn move_pinned(&mut self, from: usize, to: usize) -> Result<()> {
-        let mut order = self.pinned.order.clone();
-        order.swap(from, to);
-        self.pinned.save(&self.dir, order)
-    }
-
     pub(super) fn restore_pins(&mut self) {
         let mut order = self.pinned.order.clone();
         order.retain(|id| self.pinned_name(id).is_some());
@@ -522,6 +596,28 @@ mod tests {
     use crate::app::{App, Env, Options, TODO_PAGE, WIN_H, WIN_W};
     use eframe::egui;
     use serde_json::json;
+
+    #[test]
+    fn pinned_side_canvas_uses_its_own_width_and_respects_sensitive_output() {
+        let canvas = |width| json!({"width":width,"nodes":[{"rect":[0,1,12,12]}]});
+        let output = |sensitive| json!({
+            "sensitive":sensitive, "canvas":canvas(140), "side_canvas":canvas(32)
+        });
+        let pinned: Pinned = serde_json::from_value(output(false)).unwrap();
+        assert!(pinned.valid());
+        let display = pinned.display(chrono::Utc::now()).0;
+        assert_eq!(display.width(156.0), 140.0);
+        assert_eq!(display.side_width(36.0), 32.0);
+        assert_eq!(display.side_width(28.0), 28.0);
+        assert_eq!(display.canvas_for_dock(true).unwrap().width, 32.0);
+        assert_eq!(display.canvas_for_dock(false).unwrap().width, 140.0);
+        let sensitive: Pinned = serde_json::from_value(output(true)).unwrap();
+        assert!(sensitive.display(chrono::Utc::now()).0.canvas_for_dock(true).is_none());
+        let missing_base: Pinned = serde_json::from_value(json!({"text":"测试","side_canvas":canvas(32)})).unwrap();
+        assert!(!missing_base.valid());
+        let original: Pinned = serde_json::from_value(json!({"canvas":canvas(32)})).unwrap();
+        assert_eq!(original.display(chrono::Utc::now()).0.canvas_for_dock(true).unwrap().width, 32.0);
+    }
 
     #[test]
     fn pinned_canvas_limits_size_and_rotates_its_slides() {
@@ -827,7 +923,9 @@ mod tests {
             plugins.pinned.order,
             ["pinned.one", "pinned.two", "pinned.three", "pinned.four", "pinned.five"]
         );
-        plugins.move_pinned(4, 0)?;
+        let mut legacy_order = plugins.pinned.order.clone();
+        legacy_order.swap(4, 0);
+        plugins.pinned.save(&plugins.dir, legacy_order)?;
         let mut plugins = LocalPlugins::open(dir);
         assert_eq!(
             plugins.pinned.order,
@@ -919,6 +1017,118 @@ mod tests {
     }
 
     #[test]
+    fn pinned_and_wireless_resident_follow_shared_drag_order() -> Result<()> {
+        use crate::{bar_layout::{self as bar, ResidentItem}, bt::{Device, DeviceKind}, model::{Dock, Settings}, side_dock::SideItem};
+        let _lock = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let fixture = Fixture::new()?;
+        let _config = TestConfig::use_dir(&fixture.0.join("config"));
+        let ctx = egui::Context::default();
+        crate::theme::load_fonts(&ctx);
+        let mut app = App::new(&ctx, Options { fetch_lyrics: false, ..Default::default() });
+        app.settings = Settings::default();
+        app.settings.bluetooth_notifications = false;
+        app.settings.bluetooth_battery_notifications = false;
+        app.plugins = LocalPlugins::open(fixture.0.join("records"));
+        let (text, canvas) = ("pinned.text", "pinned.canvas");
+        for id in [text, canvas] {
+            fixture.install(&mut app.plugins, id)?;
+            app.plugins.set_pinned(id, true)?;
+        }
+        let caption = serde_json::from_value(json!({"text":"番茄统计","value":"25","icon":"clock"}))?;
+        let drawing = serde_json::from_value(json!({"canvas":{"width":64,"nodes":[{"rect":[1,2,60,18],"fill":"#6799FF"}]}}))?;
+        app.plugins.pinned.set_output(text, Some(&caption));
+        app.plugins.pinned.set_output(canvas, Some(&drawing));
+
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 300.0));
+        let paint_settings = |app: &mut App, events| {
+            let mut positions = [egui::Pos2::ZERO; 3];
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(bounds), events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    app.resident_order_settings(ui);
+                    let ids = [ui.id().with(("resident-plugin", canvas)),
+                        ui.id().with(("resident-icon", bar::BATTERY)),
+                        ui.id().with(("resident-icon", bar::BLUETOOTH))];
+                    for (position, id) in positions.iter_mut().zip(ids) {
+                        *position = ctx.read_response(id).expect("常驻组件应在同一条预览中").rect.center();
+                    }
+                });
+            });
+            positions
+        };
+        let [from, to, _] = paint_settings(&mut app, vec![]);
+        assert!(from.x > to.x, "未配置时保留旧插件顺序");
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        let drag = |app: &mut App, from, to| {
+            paint_settings(app, vec![egui::Event::PointerMoved(from), button(from, true)]);
+            paint_settings(app, vec![egui::Event::PointerMoved(from + egui::vec2(0.0, 10.0))]);
+            paint_settings(app, vec![egui::Event::PointerMoved(to)]);
+            paint_settings(app, vec![]);
+            paint_settings(app, vec![button(to, false)]);
+        };
+        drag(&mut app, from, to);
+        let [_, to, from] = paint_settings(&mut app, vec![]);
+        drag(&mut app, from, to);
+        let saved = app.settings.resident_order.clone();
+        assert_eq!(saved.first(), Some(&ResidentItem::Plugin(canvas.into())));
+        assert_eq!(saved.get(1), Some(&bar::BLUETOOTH.into()));
+        app.settings.save();
+        app.settings = Settings::load();
+        assert_eq!(app.settings.resident_order, saved);
+
+        let mut env = Env {
+            battery: Some(80),
+            bt: vec![Device { id: "test-headphones".into(), name: "无线耳机".into(),
+                kind: DeviceKind::Headphones, connected: true, battery: Some(62), ..Default::default() }],
+            ..Default::default()
+        };
+        let frame = |app: &mut App, env: &mut Env| {
+            env.t += 1.0/60.0;
+            let win = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIN_W, WIN_H));
+            let _ = ctx.run(egui::RawInput { screen_rect: Some(win), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.frame(ui, win, env));
+            });
+        };
+        frame(&mut app, &mut env);
+        let layout = &app.resident.target;
+        let slots: Vec<_> = layout.pinned_slots().collect();
+        assert_eq!(slots.len(), 2);
+        assert!(layout.x[slots[1]].unwrap() < layout.x[bar::BATTERY].unwrap());
+        assert!(layout.x[bar::BLUETOOTH].unwrap() < layout.x[bar::BATTERY].unwrap());
+        assert!(layout.x[bar::BATTERY].unwrap() < layout.x[slots[0]].unwrap());
+
+        if let Some(dir) = std::env::var_os("DAOZAI_CANVAS_SCREENSHOTS") {
+            let preview = egui::Context::default();
+            crate::theme::load_fonts(&preview);
+            let output = preview.run(egui::RawInput { screen_rect: Some(bounds), ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.resident_order_settings(ui));
+            });
+            let mut raster = crate::preview_raster::Raster::new(600, 300);
+            raster.update_textures(&output.textures_delta);
+            raster.draw(&preview.tessellate(output.shapes, output.pixels_per_point), output.pixels_per_point);
+            let mut rgba = Vec::new();
+            raster.to_rgba8(&mut rgba);
+            image::save_buffer(Path::new(&dir).join("resident-component-order.png"), &rgba, 600, 300, image::ColorType::Rgba8)?;
+        }
+
+        app.plugins.set_pinned(canvas, false)?;
+        app.settings.show_bluetooth = false;
+        frame(&mut app, &mut env);
+        assert_eq!(app.pinned_displays[0].plugin, text);
+        assert!(app.resident.target.x[bar::BLUETOOTH].is_none());
+        app.plugins.set_pinned(canvas, true)?;
+        app.settings.show_bluetooth = true;
+        app.settings.dock = Dock::Left;
+        frame(&mut app, &mut env);
+        let items = app.side_items();
+        assert_eq!(items.first(), Some(&SideItem::Pinned(1)));
+        assert_eq!(items.get(1), Some(&SideItem::Wireless));
+        assert_eq!(app.settings.resident_order, saved);
+        Ok(())
+    }
+
+    #[test]
     fn pinned_plugins_render_together_in_the_collapsed_island() -> Result<()> {
         let _lock = crate::ui_tests::ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let fixture = Fixture::new()?;
@@ -956,10 +1166,11 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text)
                         if text.galley.text().starts_with("常驻"))
                 }).count();
-                if captions == 5 { break; }
+                if captions == 5 && app.visible_plugin_pins.len() == 5 { break; }
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert_eq!(captions, 5, "{dock:?}");
+            assert_eq!(app.visible_plugin_pins, [0, 1, 2, 3, 4], "{dock:?}");
         }
         Ok(())
     }
@@ -1080,4 +1291,6 @@ mod tests {
         assert!(!has_pinned(frame(&mut app, 3.0)));
         Ok(())
     }
+
+    include!("pinned_payroll_tests.rs");
 }

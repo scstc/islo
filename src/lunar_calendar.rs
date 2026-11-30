@@ -273,6 +273,7 @@ const SOLAR_TERMS: [&str; 24] = [
     "小暑", "大暑", "立秋", "处暑", "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至",
 ];
 
+
 pub(crate) fn for_date(date: NaiveDate) -> Option<LunarDate> {
     let year = date.year();
     if !(FIRST_YEAR..=LAST_YEAR).contains(&year) {
@@ -342,6 +343,17 @@ mod tests {
             assert_eq!(lunar.label, label, "{date}");
             assert_eq!(lunar.solar_term, solar_term, "{date}");
         }
+    }
+
+    #[test]
+    fn english_lunar_dates_keep_month_day_and_leap_month() {
+        crate::locale::set(crate::locale::Language::English);
+        let snow = for_date(NaiveDate::from_ymd_opt(2026, 11, 22).unwrap()).unwrap();
+        let leap = for_date(NaiveDate::from_ymd_opt(2025, 7, 25).unwrap()).unwrap();
+        crate::locale::set(crate::locale::Language::Chinese);
+        assert_eq!(snow.label, "10/14");
+        assert_eq!(snow.solar_term, Some("Light Snow"));
+        assert_eq!(leap.label, "Leap 6/1");
     }
 
     #[test]
