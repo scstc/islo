@@ -51,6 +51,8 @@ fn interface_language_switches_and_survives_restart() {
     let chinese = frame(&mut h);
     assert!(label(&chinese, "界面语言").is_some());
     let click = |h: &mut H, pos| {
+        *events.lock().unwrap() = vec![egui::Event::PointerMoved(pos)];
+        let _ = frame(h);
         for pressed in [true, false] {
             *events.lock().unwrap() = vec![
                 egui::Event::PointerMoved(pos),
@@ -60,7 +62,9 @@ fn interface_language_switches_and_survives_restart() {
         }
         frame(h)
     };
-    let english = click(&mut h, label(&chinese, "English").unwrap());
+    let language_menu = click(&mut h, label(&chinese, "简体中文").unwrap());
+    assert!(label(&language_menu, "跟随系统").is_some());
+    let english = click(&mut h, label(&language_menu, "English").unwrap());
     assert!(label(&english, "Language").is_some());
     assert!(label(&english, "General").is_some());
     assert_eq!(h.app.navigation_page_name(crate::app::MUSIC_PAGE), "Music");
@@ -72,7 +76,9 @@ fn interface_language_switches_and_survives_restart() {
     let restarted = App::new(&egui::Context::default(), Options { fetch_lyrics: false, pet_idle: 1e9 });
     assert_eq!(restarted.navigation_page_name(crate::app::MUSIC_PAGE), "Music");
 
-    let chinese = click(&mut h, label(&english, "简体中文").unwrap());
+    let language_menu = click(&mut h, label(&english, "English").unwrap());
+    assert!(label(&language_menu, "System").is_some());
+    let chinese = click(&mut h, label(&language_menu, "简体中文").unwrap());
     assert!(label(&chinese, "界面语言").is_some());
     assert_eq!(reminder.display_title(), "待办到时间了");
     assert_eq!(crate::model::Settings::load().language, Language::Chinese);

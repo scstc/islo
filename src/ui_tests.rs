@@ -645,6 +645,7 @@ fn fixed_expression_selection_persists_and_overrides_automatic_states() {
             assert!(bounds(label).right()+4.0<=bounds(value).left(),"表情标签不能覆盖选择控件：{label}");
         }
         for shape in &h.shapes {if let egui::Shape::Text(text)=&shape.shape {
+            if text.galley.text().is_empty(){continue;}
             assert!(text.visual_bounding_rect().right()<=590.0,"固定表情设置不能超出最小窗口：{}",text.galley.text());
             if language==Language::English {assert!(!text.galley.text().chars().any(|c|('\u{4e00}'..='\u{9fff}').contains(&c)));}
         }}
