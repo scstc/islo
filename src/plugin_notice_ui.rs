@@ -428,18 +428,18 @@ impl App {
             });
         });
         if notice_ui.submitted {
-            c.centered_text(22.0, 181.0, "等待接入端接收", size::SMALL, W::Regular, theme::GRAY, H::Left);
+            c.centered_text(22.0, 181.0, crate::tr!("等待接入端接收", "Waiting for the connected app"), size::SMALL, W::Regular, theme::GRAY, H::Left);
             return;
         }
-        let decision = if button(c, 20.0, 164.0, 90.0, "交回客户端", "plugin-notice-return") {
+        let decision = if button(c, 20.0, 164.0, 90.0, crate::tr!("交回客户端", "Return to app"), "plugin-notice-return") {
             Some(Decision::ReturnToClient)
         } else {
             match offer {
                 Interaction::Approval { .. } => {
-                    if button(c, 222.0, 164.0, 76.0, "拒绝", "plugin-notice-deny") {
+                    if button(c, 222.0, 164.0, 76.0, crate::tr!("拒绝", "Deny"), "plugin-notice-deny") {
                         Some(Decision::Deny)
                     } else if offer.accepts(&Decision::AllowOnce)
-                        && button(c, 305.0, 164.0, 90.0, "同意本次", "plugin-notice-allow") {
+                        && button(c, 305.0, 164.0, 90.0, crate::tr!("同意本次", "Approve once"), "plugin-notice-allow") {
                         Some(Decision::AllowOnce)
                     } else {
                         None
@@ -447,7 +447,7 @@ impl App {
                 }
                 Interaction::Question { .. } => {
                     let decision = Decision::Answer { answers: notice_ui.answers.clone() };
-                    (offer.accepts(&decision) && button(c, 305.0, 164.0, 90.0, "发送答案", "plugin-notice-answer")).then_some(decision)
+                    (offer.accepts(&decision) && button(c, 305.0, 164.0, 90.0, crate::tr!("发送答案", "Send answer"), "plugin-notice-answer")).then_some(decision)
                 }
             }
         };
@@ -455,7 +455,7 @@ impl App {
             let (source, id) = (notice.source.clone(), notice.id.clone());
             self.plugin_notice_ui.submitted = self.submit_plugin_notice_decision(&source, &id, decision);
             if !self.plugin_notice_ui.submitted {
-                self.messenger_unavailable("请求已失效，请回到会话");
+                self.messenger_unavailable(crate::tr!("请求已失效，请回到会话", "Request expired. Return to the conversation."));
             }
         }
     }

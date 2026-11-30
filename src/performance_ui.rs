@@ -1635,9 +1635,10 @@ impl App {
                     }
                     let ink = theme_color(&ctx, Color32::WHITE, Color32::from_rgb(30, 34, 41));
                     let weak = theme_color(&ctx, Color32::from_gray(160), Color32::from_gray(96));
-                    ui.painter().text(rect.left_top() + egui::vec2(12., 15.), egui::Align2::LEFT_CENTER, locale.text(style.label()), egui::FontId::proportional(13.), ink);
-                    ui.painter().text(rect.left_top() + egui::vec2(12., 32.), egui::Align2::LEFT_CENTER, locale.text(style.summary()), egui::FontId::proportional(11.), weak);
-                    let preview = egui::Rect::from_min_max(egui::pos2(rect.left() + 128., rect.top() + 6.), egui::pos2(rect.right() - 10., rect.bottom() - 6.));
+                    let title_rect = ui.painter().text(rect.left_top() + egui::vec2(12., 15.), egui::Align2::LEFT_CENTER, locale.text(style.label()), egui::FontId::proportional(13.), ink);
+                    let summary_rect = ui.painter().text(rect.left_top() + egui::vec2(12., 32.), egui::Align2::LEFT_CENTER, locale.text(style.summary()), egui::FontId::proportional(11.), weak);
+                    let preview_left = (rect.left() + 128.).max(title_rect.right().max(summary_rect.right()) + 8.);
+                    let preview = egui::Rect::from_min_max(egui::pos2(preview_left, rect.top() + 6.), egui::pos2(rect.right() - 10., rect.bottom() - 6.));
                     if response.clicked() && !selected {
                         self.settings.performance_bar = style;
                     }

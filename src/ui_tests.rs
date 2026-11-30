@@ -844,6 +844,7 @@ fn english_general_settings_reflow_at_minimum_width_in_both_themes() {
         },
         egui::Shape::Text(text)=>{
             let label=text.galley.text();
+            if label.is_empty(){continue;}
             assert!(!label.chars().any(|ch|('\u{4e00}'..='\u{9fff}').contains(&ch)),"常规设置仍有未翻译文案：{label}");
             assert!(text.visual_bounding_rect().right()<=width-10.0,"英文设置不能越过窗口右边距：{label}");
             saw_periods|=label=="Day periods";saw_avoidance|=label=="Auto-hide for apps";

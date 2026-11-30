@@ -347,13 +347,15 @@ mod tests {
 
     #[test]
     fn english_lunar_dates_keep_month_day_and_leap_month() {
-        crate::locale::set(crate::locale::Language::English);
+        use crate::i18n::Locale;
         let snow = for_date(NaiveDate::from_ymd_opt(2026, 11, 22).unwrap()).unwrap();
         let leap = for_date(NaiveDate::from_ymd_opt(2025, 7, 25).unwrap()).unwrap();
-        crate::locale::set(crate::locale::Language::Chinese);
-        assert_eq!(snow.label, "10/14");
-        assert_eq!(snow.solar_term, Some("Light Snow"));
-        assert_eq!(leap.label, "Leap 6/1");
+        assert_eq!(snow.localized_label(Locale::En), "Lunar 10/14");
+        assert_eq!(snow.solar_term.map(|term| Locale::En.text(term)), Some("Light snow"));
+        assert_eq!(leap.localized_label(Locale::En), "Lunar leap 6/1");
+        assert_eq!(snow.localized_label(Locale::ZhCn), "农历十月十四");
+        assert_eq!(snow.solar_term, Some("小雪"));
+        assert_eq!(leap.localized_label(Locale::ZhCn), "农历闰六月初一");
     }
 
     #[test]
