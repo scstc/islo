@@ -188,7 +188,7 @@ fn click_through_settings_can_toggle_interaction_and_save_the_key() {
         let id = viewport.ids.this;
         let raw = egui::RawInput {
             viewport_id: id,
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 450.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 690.0))),
             viewports: std::iter::once((id, egui::ViewportInfo::default())).collect(),
             events: std::mem::take(&mut *input.lock().unwrap()),
             ..Default::default()
