@@ -239,11 +239,13 @@ fn english_drink_water_status_and_actions_fit_both_skins(){
     for skin in [crate::model::Skin::Classic,crate::model::Skin::Cream] {
         let mut h=H::new();h.frame(vec![]);
         h.app.settings.language=crate::i18n::Language::English;
-        h.app.settings.skin=skin;h.app.settings.pet=false;h.app.settings.notifications=false;
+        h.app.settings.skin=skin;h.app.settings.pet=false;h.app.settings.notifications=true;
         h.app.settings.lunch_rest=false;h.app.settings.water_start=0;h.app.settings.water_end=0;
         h.app.water.remind=true;h.app.water.drunk_ml=250;h.app.last_drink=Some((250,9));
-        h.app.health_pending[0]=true;
+        h.app.alert("喝水时间到了","休息一下，喝 250 ml 水吧",crate::app::WATER_PAGE,false);
+        h.app.alerts.clear();h.app.notice=None;
         h.app.show_page(crate::app::WATER_PAGE);h.hover(H::local(300.0,60.0),1.0);
+        assert!(h.app.health_pending[0],"pending reminder must remain active on expanded page");
         let label_bounds=|h:&H,label:&str|h.shapes.iter().find_map(|s|match &s.shape{
             egui::Shape::Text(t) if t.galley.text()==label=>Some(t.visual_bounding_rect()),_=>None,
         }).unwrap_or_else(||panic!("{skin:?}: missing {label}"));
@@ -255,7 +257,7 @@ fn english_drink_water_status_and_actions_fit_both_skins(){
             let bounds=label_bounds(&h,label);let rect=control(&h,id);
             assert!(rect.contains_rect(bounds),"{skin:?}: {label} text {bounds:?} exceeds control {rect:?}");
         }
-        let divider=H::health_local(208.0,77.0).x;
+        let divider=toggle.right()+10.0;
         let pending=label_bounds(&h," · Pending");
         assert!(title.bottom()<pending.top() && pending.right()+4.0<=divider,"{skin:?}: pending status crosses heading or divider");
         h.app.health_pending[0]=false;h.app.water.drunk_ml=h.app.water.goal_ml;h.hover(H::local(300.0,60.0),0.3);
