@@ -523,9 +523,10 @@ impl App {
         let label=locale.text("设置");
         let icon_width=11.0;
         let gap=5.0;
-        let start=144.0-(icon_width+gap+sc.text_w(label,size::BODY,W::Regular))/2.0;
+        let label_size=size::BODY*(42.0/sc.text_w(label,size::BODY,W::Regular).max(42.0));
+        let start=144.0-(icon_width+gap+sc.text_w(label,label_size,W::Regular))/2.0;
         paint::sliders(&sc,start+icon_width/2.0,110.5,theme::WHITE);
-        sc.centered_text(start+icon_width+gap,110.5,label,size::BODY,W::Regular,theme::WHITE,H::Left);
+        sc.centered_text(start+icon_width+gap,110.5,label,label_size,W::Regular,theme::WHITE,H::Left);
         if s.clicked() { self.open_settings_category(1); }
         c.fill(208.0, 36.0, 1.0, 86.0, 0.5, Color32::from_rgb(30, 30, 33));
 
@@ -577,25 +578,28 @@ impl App {
         let liters = self.water_ml / 1000.0;
         let pending=self.health_pending[crate::extras::HealthReminder::Water as usize];
         if pending {
-            c.text(44.0,59.0,locale.text("待喝水"),24.0,W::Bold,theme::BLUE,H::Left);
+            let label=locale.text("待喝水");
+            let size=24.0*(110.0/c.text_w(label,24.0,W::Bold).max(110.0));
+            c.text(44.0,59.0,label,size,W::Bold,theme::BLUE,H::Left);
         }else{
             let ww = c.text(44.0, 61.0, &format!("{liters:.1}"), size::HERO, W::Bold, theme::WHITE, H::Left);
             c.text(44.0 + ww + 5.0, 60.0, &format!("/ {:.1} L", self.water.goal_ml as f32 / 1000.0), 11.0, W::Semibold, theme::GRAY, H::Left);
         }
 
         // 今天 · 3% · 下次 08:07
-        let mut x = 44.0;
-        x += c.text(x, 77.0, locale.text("今天 · "), size::SMALL, W::Regular, theme::GRAY, H::Left);
-        x += c.text(x, 77.0, &format!("{pct:.0}%"), size::SMALL, W::Bold, theme::BLUE, H::Left);
-        if pending {
-            c.text(x,77.0,locale.text(" · 待确认"),size::SMALL,W::Regular,theme::BLUE,H::Left);
-        } else if self.water.percent()>=100.0 {
-            c.text(x,77.0,locale.text(" · 已达标"),size::SMALL,W::Regular,theme::GRAY,H::Left);
-        } else if self.water.remind && self.lunch_now(env) {
-            c.text(x, 77.0, locale.text(" · 午休中"), size::SMALL, W::Regular, theme::GRAY, H::Left);
-        } else if self.water.remind && self.water_hours(env.hour() as u32) {
-            c.text(x, 77.0, &locale.format(" · 下次 {0}",&[("0",format!("{}",self.next_hint(env)))]), size::SMALL, W::Regular, theme::GRAY, H::Left);
-        }
+        let today=locale.text("今天 · ");
+        let percent=format!("{pct:.0}%");
+        let tail=if pending {locale.text(" · 待确认").into()}
+            else if pct>=100.0 {locale.text(" · 已达标").into()}
+            else if self.water.remind && self.lunch_now(env) {locale.text(" · 午休中").into()}
+            else if self.water.remind && self.water_hours(env.hour() as u32) {locale.format(" · 下次 {0}",&[("0",self.next_hint(env))])}
+            else {String::new()};
+        let line_width=c.text_w(today,size::SMALL,W::Regular)+c.text_w(&percent,size::SMALL,W::Bold)+c.text_w(&tail,size::SMALL,W::Regular);
+        let text_size=size::SMALL*(151.0/line_width.max(151.0));
+        let mut x=44.0;
+        x+=c.text(x,77.0,today,text_size,W::Regular,theme::GRAY,H::Left);
+        x+=c.text(x,77.0,&percent,text_size,W::Bold,theme::BLUE,H::Left);
+        if !tail.is_empty(){c.text(x,77.0,&tail,text_size,W::Regular,if pending{theme::BLUE}else{theme::GRAY},H::Left);}
         c.fill(44.0, 84.0, 151.0, 3.5, 1.75, Color32::from_rgb(34, 34, 37));
         let f = self.water_ring.pos.clamp(0.0, 1.0);
         if f > 0.0 {
@@ -603,11 +607,16 @@ impl App {
         }
 
         let (d, dc) = capsule(c, 43.0, 98.0, 62.0, 25.0, "w-drink", theme::BLUE_DEEP, Color32::from_rgb(22, 92, 165));
-        paint::droplet(&dc, 56.0, 110.5, 11.0, Color32::from_rgb(120, 200, 255));
-        dc.text(65.0, 114.0, locale.text("喝一口"), size::BODY, W::Semibold, Color32::from_rgb(220, 236, 255), H::Left);
+        let label=locale.text("喝一口");
+        let label_size=size::BODY*(38.0/dc.text_w(label,size::BODY,W::Semibold).max(38.0));
+        let start=74.0-(11.0+5.0+dc.text_w(label,label_size,W::Semibold))/2.0;
+        paint::droplet(&dc,start+5.5,110.5,11.0,Color32::from_rgb(120,200,255));
+        dc.centered_text(start+16.0,110.5,label,label_size,W::Semibold,Color32::from_rgb(220,236,255),H::Left);
         if d.clicked() { self.drink_water(); }
         if self.last_drink.is_some() {
-            c.text(191.0,114.0,locale.text("撤销"),10.5,W::Regular,theme::GRAY,H::Center);
+            let label=locale.text("撤销");
+            let size=10.5*(24.0/c.text_w(label,10.5,W::Regular).max(24.0));
+            c.centered_text(191.0,110.5,label,size,W::Regular,theme::GRAY,H::Center);
             if c.hit(177.0,98.0,28.0,25.0,"water-undo").on_hover_text(locale.text("撤销最近一次饮水记录")).clicked() {
                 if let Some((ml,hour))=self.last_drink.take() {
                     self.water.drunk_ml=self.water.drunk_ml.saturating_sub(ml);
@@ -665,7 +674,9 @@ impl App {
         let fill = theme::SIT_GREEN;
 
         if pending {
-            c.text(44.0, 59.0, locale.text("待活动"), 24.0, W::Bold, fill, H::Left);
+            let label=locale.text("待活动");
+            let size=24.0*(110.0/c.text_w(label,24.0,W::Bold).max(110.0));
+            c.text(44.0,59.0,label,size,W::Bold,fill,H::Left);
         } else if counting {
             let ww = c.text(44.0, 61.0, &left.to_string(), size::HERO, W::Bold, theme::WHITE, H::Left);
             c.text(44.0 + ww + 5.0, 60.0, locale.text("分钟后提醒"), 11.0, W::Semibold, theme::GRAY, H::Left);
