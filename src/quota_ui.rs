@@ -180,6 +180,7 @@ fn relay_logo_texture(ctx:&egui::Context,provider:Provider,icon:RelayIcon,pixels
         RelayIcon::Link=>include_bytes!("../assets/ai-icons/relay-link.svg"),
         RelayIcon::Arrows=>include_bytes!("../assets/ai-icons/relay-arrows.svg"),
         RelayIcon::Box=>include_bytes!("../assets/ai-icons/relay-box.svg"),
+        RelayIcon::Blossom=>include_bytes!("../assets/ai-icons/relay-blossom.svg"),
     };
     let key=egui::Id::new(("relay-logo",icon.key(),pixels));
     if let Some(texture)=ctx.data(|data|data.get_temp(key)){return Some(texture);}
@@ -308,7 +309,8 @@ fn draw_plugin_quota(c:&Card,name:&str,quota:&crate::quota_plugin::PluginQuota){
         let value=if *percent>0.0&&*percent<1.0{"<1".into()}else{format!("{percent:.0}")};
         quota_ring_number(c,103.0,105.0,&value);
     }else{
-        c.centered_text(103.0,105.0,locale.text("额度"),12.0,W::Semibold,theme::GRAY,H::Center);
+        let label=if quota.windows.iter().all(|w|w.used.is_some()){crate::tr!("用量", "Usage")}else{crate::tr!("额度", "Quota")};
+        c.centered_text(103.0,105.0,label,12.0,W::Semibold,theme::GRAY,H::Center);
     }
     c.text(157.0,64.0,&c.fit(&locale.format("{0} · 插件",&[("0",name.to_owned())]),12.0,W::Semibold,197.0),12.0,W::Semibold,theme::WHITE,H::Left);
     let now=chrono::Local::now();
@@ -832,10 +834,14 @@ impl App {
             if candidate.selected==id{candidate.selected=candidate.accounts.iter().find(|a|a.enabled).map(|a|a.id.clone()).unwrap_or_default();}
             if let Err(error)=candidate.save_checked(){self.quota.note=error;return;}
             self.quota.config=candidate;self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
+            #[cfg(feature = "sdk-js")]
+            self.plugins.revoke_removed_quota_account(id);
             self.quota.note=match if a.provider==Provider::Doubao{quota::doubao::forget(&a)}else{quota::api::cleanup_pending(&self.quota.config)}{Ok(())=>crate::tr!("账号已移除", "Account removed").into(),Err(error)=>error};return;
         }
         if let Some(a)=self.quota.config.accounts.iter().find(|a|a.id==id){match a.provider{Provider::GrokBot=>quota::grok::forget(a),Provider::Gemini=>quota::gemini::forget(a),Provider::DeepSeek=>quota::deepseek::forget(a),Provider::WorkBuddy=>quota::workbuddy::forget(a),_=>{}}}
         self.quota.config.accounts.retain(|a|a.id!=id);self.quota.config.colors.remove(id);self.quota.rows.remove(id);self.quota.stale.remove(id);self.quota.busy.remove(id);self.quota.save_snapshots();
+        #[cfg(feature = "sdk-js")]
+        self.plugins.revoke_removed_quota_account(id);
         if self.quota.config.selected==id{self.quota.config.selected=self.quota.config.accounts.first().map(|a|a.id.clone()).unwrap_or_default();}
     }
     pub(crate) fn quota_settings(&mut self,ui:&mut egui::Ui){
@@ -1074,7 +1080,7 @@ impl App {
                 ui.add(egui::Label::new(egui::RichText::new(locale.text("Chrome 会请求浏览器会话访问权限。岛仔仅在连接时读取 Gemini 登录，完成后断开，后续使用本机加密会话刷新。")).size(11.0).color(ui.visuals().weak_text_color())).wrap());
                 settings_control_row(ui,locale.text("Google 邮箱"),80.0,|ui|{ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.gemini_email).vertical_align(egui::Align::Center).hint_text(locale.text("可选：指定要连接的 Google 邮箱")))});
                 ui.collapsing(locale.text("高级：手动 Cookie 连接"),|ui|{
-                    ui.label(locale.text("在 Gemini 用量页按 F12，打开网络，刷新后找到 executeQuery 请求，复制 Cookie 请求头。"));
+                    ui.label(crate::tr!("在已登录的 Gemini 用量页按 F12，打开「网络」并刷新。选择 gemini.google.com 的用量页文档请求，复制请求头中的 Cookie。", "On the signed-in Gemini usage page, press F12, open Network, and reload. Select the usage page document on gemini.google.com and copy its Cookie request header."));
                     ui.add_sized([ui.available_width(),27.0],egui::TextEdit::singleline(&mut self.quota.gemini_cookie).vertical_align(egui::Align::Center).password(true).hint_text(locale.text("粘贴 Cookie 请求头")));
                     if ui.add_enabled(self.quota.gemini_connecting.is_none() && !self.quota.gemini_cookie.trim().is_empty()&&!self.quota.gemini_email.trim().is_empty(),egui::Button::new(locale.text("验证并连接"))).clicked(){self.quota.note.clear();self.quota.gemini_connecting=Some(quota::gemini::Connect::start(self.quota.alias.clone(),self.quota.gemini_email.clone(),Some(std::mem::take(&mut self.quota.gemini_cookie)),self.quota.connect_target.as_ref().and_then(|id|self.quota.config.accounts.iter().find(|a|&a.id==id)).and_then(|a|a.slot.clone())));}
                 });
@@ -1109,7 +1115,7 @@ impl App {
                     if ui.button(locale.text("从本机导入")).clicked(){self.quota.note=match quota::grok::native_path(){Some(path)=>match self.quota.config.import_grok(&path,&self.quota.alias){Ok(n)=>crate::i18n::Locale::ZhCn.format("新增 {0} 个 Grok Bot 账号",&[("0",format!("{}",n))]),Err(e)=>e},None=>locale.text("请先安装 Grok Bot 并登录，或使用浏览器连接").into()};}
                 });
                 ui.collapsing(locale.text("导入其他登录文件"),|ui|{self.quota_file_form(ui);});
-                ui.label(egui::RichText::new(locale.text("使用 Grok Bot 对应的 Cursor 账号登录，浏览器授权支持自动续期。")).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75))));
+                ui.label(egui::RichText::new(crate::tr!("使用 Grok Bot 对应的账号登录。已有 Grok Build（原 Cursor）账号可继续使用，浏览器授权支持自动续期。", "Sign in with the account you use for Grok Bot. You can use your existing Grok Build (formerly Cursor) account. Browser authorization can renew automatically.")).size(12.0).color(crate::settings_theme::color(ui.ctx(),Color32::from_gray(180),Color32::from_gray(75))));
             }else if self.quota.provider==Provider::Antigravity{
                 ui.add(egui::Label::new(locale.text("读取当前 Antigravity CLI 登录账号的额度。请先在官方 CLI 中登录。")).wrap());
                 ui.horizontal_wrapped(|ui|{
@@ -1224,7 +1230,8 @@ mod tests {
 
     #[test]
     fn kiro_pool_details_include_monthly_reset_and_overage_once(){
-        let s=quota::parse(Provider::Kiro,&serde_json::json!({"userInfo":{"userId":"details-user"},"usageBreakdownList":[{"resourceType":"CREDIT","usageLimitWithPrecision":1000,"currentUsageWithPrecision":1080,"currentOveragesWithPrecision":80,"overageCapWithPrecision":200,"nextDateReset":1796083200_i64}],"overageConfiguration":{"overageStatus":"ENABLED"}})).unwrap();
+        let next_reset=(chrono::Utc::now()+chrono::Duration::days(30)).timestamp();
+        let s=quota::parse(Provider::Kiro,&serde_json::json!({"userInfo":{"userId":"details-user"},"usageBreakdownList":[{"resourceType":"CREDIT","usageLimitWithPrecision":1000,"currentUsageWithPrecision":1080,"currentOveragesWithPrecision":80,"overageCapWithPrecision":200,"nextDateReset":next_reset}],"overageConfiguration":{"overageStatus":"ENABLED"}})).unwrap();
         let details=snapshot_details(&s,crate::i18n::Locale::ZhCn);
         assert_eq!(details.matches("月度额度").count(),1);
         assert!(details.contains("超额上限余量：120 / 200 点"));

@@ -48,6 +48,8 @@ pub mod icons;
 pub mod input;
 pub mod i18n;
 pub mod lyrics;
+#[cfg(feature="sdk-js")]
+mod lyrics_style;
 pub mod mail;
 pub mod mail_format;
 mod mail_reader;

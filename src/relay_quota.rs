@@ -22,7 +22,7 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub enum Scope { #[default] Unknown, Account, Subscription, Key, Reported }
+pub enum Scope { #[default] Unknown, Account, Subscription, Key, Reported, Billing }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Amount {
@@ -53,8 +53,8 @@ impl Quota {
     pub(crate) fn compact_in(&self, locale: Locale) -> String {
         let Some(amount) = self.primary() else { return locale.text(self.unavailable_text()).into() };
         let value = amount.remaining_text_in(locale);
-        if matches!(amount.scope,Scope::Subscription) {
-            locale.format("{0}剩余 {1}",&[("0",locale.text(&amount.label).into()),("1",value)])
+        if amount.percent_limit() {
+            locale.format("{0}剩余 {1}",&[("0",self.label_in(amount,locale).into()),("1",value)])
         } else { value }
     }
     #[cfg(test)]
@@ -84,9 +84,15 @@ impl Quota {
     fn full(&self) -> String { self.full_in(Locale::ZhCn) }
 }
 impl Amount {
+    fn percent_limit(&self)->bool{
+        matches!(self.scope,Scope::Subscription|Scope::Billing)
+            // 旧版把兼容计费接口的有限额度存为 Unknown。
+            || matches!(self.scope,Scope::Unknown) && self.label=="计费额度" && self.unit=="站点单位"
+                && self.used.is_some_and(|n|n.is_finite() && n>=0.0) && self.limit!=Some(100_000_000.0)
+    }
     fn displayable(&self)->bool{
         !self.unlimited&&self.remaining.is_some_and(f64::is_finite)&&match self.scope{
-            Scope::Account|Scope::Reported=>true,Scope::Subscription=>self.limit.is_some_and(|n|n.is_finite()&&n>0.0),_=>false,
+            Scope::Account|Scope::Reported=>true,_ if self.percent_limit()=>self.limit.is_some_and(|n|n.is_finite()&&n>0.0),_=>false,
         }
     }
     fn unit_in(&self,locale:Locale)->&str {
@@ -95,8 +101,10 @@ impl Amount {
     pub(crate) fn remaining_text_in(&self,locale:Locale)->String{
         if !self.displayable(){return locale.text("额度暂不可查询").into();}
         let remaining=self.remaining.unwrap();
-        if matches!(self.scope,Scope::Subscription){format!("{:.0}%",(remaining/self.limit.unwrap()*100.0).clamp(0.0,100.0))}else{format!("{} {}",number(remaining),self.unit_in(locale))}
+        if self.percent_limit(){format!("{:.0}%",(remaining/self.limit.unwrap()*100.0).clamp(0.0,100.0))}else{format!("{} {}",number(remaining),self.unit_in(locale))}
     }
+    #[cfg(test)]
+    fn remaining_text(&self)->String { self.remaining_text_in(Locale::ZhCn) }
 }
 fn number(n:f64)->String {
     let raw = if n.abs() >= 1e12 || (n != 0.0 && n.abs() < 0.0001) { format!("{n:.3e}") } else { format!("{n:.4}") };
@@ -190,7 +198,7 @@ pub fn parse_one_api(subscription:&Value,usage:&Value)->Result<Snapshot,String> 
     let ambiguous=limit==100_000_000.0;
     let remaining=if ambiguous {None}else{Some(limit-used)};
     let windows=remaining.and_then(|r|window("计费额度",limit,r,None,None)).into_iter().collect();
-    Ok(snapshot(Kind::OneApi,vec![amount("计费额度","站点单位",remaining,if ambiguous{None}else{Some(limit)},Some(used),false,Scope::Unknown)],expiry(&subscription["access_until"]),windows))
+    Ok(snapshot(Kind::OneApi,vec![amount("计费额度","站点单位",remaining,if ambiguous{None}else{Some(limit)},Some(used),false,Scope::Billing)],expiry(&subscription["access_until"]),windows))
 }
 
 pub fn parse_sub2api(v:&Value)->Result<Snapshot,String> {
@@ -540,7 +548,7 @@ mod tests {
         }},||false,AUTO_TIMEOUT).unwrap();
         assert_eq!(kind,Kind::OneApi);assert_eq!(paths.len(),MAX_PROBE_REQUESTS);
         let q=snapshot.relay.unwrap();assert_eq!(q.source,"兼容计费接口");assert_eq!(q.amounts[0].remaining,Some(75.0));assert_eq!(q.amounts[0].unit,"站点单位");
-        assert!(q.full().contains("余额暂不可查询"));assert!(!q.full().contains("USD")&&!q.full().contains('$'));
+        assert_eq!(q.compact(),"计费额度剩余 75%");assert!(!q.full().contains("USD")&&!q.full().contains('$'));
     }
     #[test]
     fn auto_stops_on_broken_recognized_quota_instead_of_accepting_a_different_balance(){
@@ -662,8 +670,17 @@ mod tests {
         }
         let q=parse_sub2api(&json!({"mode":"quota_limited","isValid":true,"quota":{"limit":10,"used":2,"remaining":8,"unit":"USD"},"rate_limits":[{"window":"7d","limit":20,"used":20,"remaining":0}]})).unwrap().relay.unwrap();
         assert_eq!(q.compact(),"余额暂不可查询");assert!(!q.full().contains("API Key 总额度"));
-        let q=parse_one_api(&json!({"object":"billing_subscription","hard_limit_usd":100}),&json!({"object":"list","total_usage":2500})).unwrap().relay.unwrap();
-        assert_eq!(q.compact(),"余额暂不可查询");
+    }
+    #[test] fn compatible_billing_ratio_matches_the_settings_and_survives_old_cache() {
+        let q=parse_one_api(&json!({"object":"billing_subscription","hard_limit_usd":100}),&json!({"object":"list","total_usage":7900})).unwrap().relay.unwrap();
+        assert_eq!(q.compact(),"计费额度剩余 21%");
+        assert_eq!(q.compact_in(Locale::En),"Billing quota remaining: 21%");
+        assert_eq!(q.primary().unwrap().remaining_text(),"21%");
+        assert!(!q.full().contains("余额暂不可查询"));
+        let mut old=serde_json::to_value(&q).unwrap();old["amounts"][0]["scope"]=json!("Unknown");
+        assert_eq!(serde_json::from_value::<Quota>(old).unwrap().compact(),q.compact());
+        let unknown=parse_one_api(&json!({"object":"billing_subscription","hard_limit_usd":100000000}),&json!({"object":"list","total_usage":7900})).unwrap().relay.unwrap();
+        assert!(unknown.primary().is_none());
     }
     #[test] fn balance_display_prefers_account_data_and_keeps_zero_balances(){
         for remaining in [0,500000]{

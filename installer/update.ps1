@@ -1,33 +1,81 @@
-param([Parameter(Mandatory=$true)][string]$WorkPath, [Parameter(Mandatory=$true)][string]$TargetExe, [int]$ParentProcessId, [ValidateSet('zh-CN','en')][string]$Language = 'zh-CN')
+param([Parameter(Mandatory=$true)][string]$WorkPath, [Parameter(Mandatory=$true)][string]$TargetExe, [int]$ParentProcessId, [switch]$NoRestart, [ValidateSet('zh-CN','en')][string]$Language = 'zh-CN')
 $ErrorActionPreference = 'Stop'
 function Text([string]$Chinese, [string]$English) { if ($Language -eq 'en') { $English } else { $Chinese } }
 # 更新只使用当前 PowerShell 自带模块，避免继承其他终端版本的模块路径。
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
-$cacheRoot = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'islo\Updates')).TrimEnd('\')
+$cacheAlias = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'islo\Updates')).TrimEnd('\')
 $workRoot = [IO.Path]::GetFullPath($WorkPath).TrimEnd('\')
 $target = [IO.Path]::GetFullPath($TargetExe)
 $targetDir = Split-Path $target -Parent
-$staged = Join-Path $targetDir ('islo-update-' + [Guid]::NewGuid().ToString('N') + '.exe')
-$backup = Join-Path $workRoot 'previous.exe'
-$cliTarget = Join-Path $targetDir 'islo-cli.exe'
-$cliStaged = Join-Path $targetDir ('islo-cli-update-' + [Guid]::NewGuid().ToString('N') + '.exe')
-$cliBackup = Join-Path $workRoot 'previous-cli.exe'
+$staged = $null
+$cliStaged = $null
+$workChecked = $false
 $hasCli = $false
 $cliExisted = $false
 $cliReplaced = $false
 $replaced = $false
 $exited = $false
-function Assert-PlainPath([string]$PathToCheck) {
+function Test-LinkedPath([string]$PathToCheck) {
     $ancestor = [IO.Path]::GetFullPath($PathToCheck)
     while ($ancestor) {
-        if ((Test-Path -LiteralPath $ancestor) -and ((Get-Item -LiteralPath $ancestor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw (Text '更新目录不能包含目录链接。' 'Update folders cannot contain directory links.') }
+        if ((Test-Path -LiteralPath $ancestor) -and ((Get-Item -LiteralPath $ancestor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
         $ancestor = Split-Path $ancestor -Parent
     }
+    return $false
+}
+function Assert-PlainPath([string]$PathToCheck) {
+    if (Test-LinkedPath $PathToCheck) { throw (Text '更新目录不能包含目录链接。' 'Update folders cannot contain directory links.') }
+}
+function Resolve-UpdateRoot([string]$Directory) {
+    $path = [IO.Path]::GetFullPath($Directory)
+    if ($path.Length -gt [IO.Path]::GetPathRoot($path).Length) { $path = $path.TrimEnd('\') }
+    if (-not (Test-LinkedPath $path)) { return $path }
+    # Windows PowerShell 5.1 的 Resolve-Path 不会展开父目录联接，按目录句柄取得最终路径。
+    if (-not ('IsloUpdatePath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+public static class IsloUpdatePath {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder name, uint size, uint flags);
+    public static string Directory(string path) {
+        using (var file = CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (file.IsInvalid) throw new Win32Exception();
+            var name = new StringBuilder(32768);
+            uint size = GetFinalPathNameByHandle(file, name, (uint)name.Capacity, 0);
+            if (size == 0) throw new Win32Exception();
+            if (size >= name.Capacity) throw new System.IO.PathTooLongException();
+            string result = name.ToString();
+            if (result.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + result.Substring(8);
+            if (result.StartsWith(@"\\?\", StringComparison.Ordinal) && result.Length > 5 && result[5] == ':') return result.Substring(4);
+            return result;
+        }
+    }
+}
+'@
+    }
+    return [IsloUpdatePath]::Directory($path)
 }
 try {
-    if (-not $workRoot.StartsWith($cacheRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw (Text '更新缓存目录无效。' 'Invalid update cache folder.') }
+    if (-not $workRoot.StartsWith($cacheAlias + '\', [StringComparison]::OrdinalIgnoreCase)) { throw (Text '更新缓存目录无效。' 'Invalid update cache folder.') }
+    $cacheRoot = Join-Path (Resolve-UpdateRoot $env:LOCALAPPDATA) 'islo\Updates'
+    $workRoot = Join-Path $cacheRoot $workRoot.Substring($cacheAlias.Length + 1)
     Assert-PlainPath $workRoot
+    $workChecked = $true
+    $targetDir = Resolve-UpdateRoot $targetDir
+    $target = Join-Path $targetDir ([IO.Path]::GetFileName($target))
     Assert-PlainPath $target
+    $staged = Join-Path $targetDir ('islo-update-' + [Guid]::NewGuid().ToString('N') + '.exe')
+    $backup = Join-Path $workRoot 'previous.exe'
+    $cliTarget = Join-Path $targetDir 'islo-cli.exe'
+    $cliStaged = Join-Path $targetDir ('islo-cli-update-' + [Guid]::NewGuid().ToString('N') + '.exe')
+    $cliBackup = Join-Path $workRoot 'previous-cli.exe'
     if (-not (Test-Path -LiteralPath $target -PathType Leaf)) { throw (Text '找不到当前程序。' 'Current executable not found.') }
     $version = (Get-Content -LiteralPath (Join-Path $workRoot 'version.txt') -Raw).Trim()
     if ($version -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') { throw (Text '更新版本号无效。' 'Invalid update version.') }
@@ -73,10 +121,12 @@ try {
         } else { [IO.File]::Move($cliStaged, $cliTarget) }
         $cliReplaced = $true
     }
-    Start-Process -FilePath $target -WorkingDirectory $targetDir -WindowStyle Hidden
+    if (-not $NoRestart) { Start-Process -FilePath $target -WorkingDirectory $targetDir -WindowStyle Hidden }
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\islo'
     $registered = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-    if ($registered -and [string]::Equals($registered.InstallLocation.TrimEnd('\'), $targetDir, [StringComparison]::OrdinalIgnoreCase)) {
+    $registeredDir = $null
+    if ($registered -and $registered.InstallLocation) { try { $registeredDir = Resolve-UpdateRoot $registered.InstallLocation } catch { } }
+    if ([string]::Equals($registeredDir, $targetDir, [StringComparison]::OrdinalIgnoreCase)) {
         Set-ItemProperty -LiteralPath $key -Name DisplayVersion -Value $version -ErrorAction SilentlyContinue
         # 只统计岛仔自己的文件，软件管家不会把共享安装文件夹的大小算到岛仔头上。
         $own = @('islo.exe','islo-cli.exe','Uninstall.exe','LICENSE','LICENSES.md','THIRD_PARTY_NOTICES.txt') | ForEach-Object { Join-Path $targetDir $_ } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
@@ -105,11 +155,20 @@ try {
         if ($cliExisted) { [IO.File]::Copy($cliBackup, $cliTarget, $true) }
         elseif (Test-Path -LiteralPath $cliTarget) { Remove-Item -LiteralPath $cliTarget -Force }
     }
-    if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
-    if (Test-Path -LiteralPath $cliStaged) { Remove-Item -LiteralPath $cliStaged -Force }
-    if (-not $exited) {
-        if ($workRoot.StartsWith($cacheRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            [IO.File]::WriteAllText((Join-Path $workRoot 'error.txt'), $message)
+    if ($staged -and (Test-Path -LiteralPath $staged)) { Remove-Item -LiteralPath $staged -Force }
+    if ($cliStaged -and (Test-Path -LiteralPath $cliStaged)) { Remove-Item -LiteralPath $cliStaged -Force }
+    if (-not $exited -or $NoRestart) {
+        if ($workChecked) {
+            $errorPath = Join-Path $workRoot 'error.txt'
+            Assert-PlainPath $errorPath
+            [IO.File]::WriteAllText($errorPath, $message)
+            if ($NoRestart) {
+                try {
+                    $archive = Join-Path $workRoot 'update.zip'
+                    Assert-PlainPath $archive
+                    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                } catch { }
+            }
         }
         exit 1
     }
