@@ -138,6 +138,14 @@ pub fn run(options:eframe::NativeOptions,launch:impl FnMut(eframe::NativeOptions
     run_with_renderer(&renderer,options,launch)
 }
 
+#[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+pub(crate) fn builtin_lens_selected(settings: &islo::model::Settings) -> bool {
+    settings.skin == islo::model::Skin::GlassLens
+        && !islo::sdk_spike::LocalPlugins::startup_has_selected_skin(
+            &islo::model::config_dir().join("local-plugins"),
+        )
+}
+
 /// 排障时 `wgpu` 走正常的兼容后端顺序，`vulkan` 只尝试 Vulkan。
 fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     let renderer=renderer.trim();
@@ -155,10 +163,13 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
     }
     let forced=renderer.eq_ignore_ascii_case("wgpu");
     #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    let compat_enabled=islo::renderer::compat_requested();
+    let (compat_enabled, lens) = {
+        let settings = islo::model::Settings::load();
+        (settings.render_compat, !islo::material::falling_back() && builtin_lens_selected(&settings))
+    };
     #[cfg(not(all(windows, feature = "sdk-js", feature = "sdk-material")))]
-    let compat_enabled=!forced && islo::renderer::compat_requested();
-    let compat_first=forced || compat_enabled;
+    let (compat_enabled, lens) = (!forced && islo::renderer::compat_requested(), false);
+    let compat_first=forced || compat_enabled || lens;
     #[cfg(all(windows, feature = "sdk-material"))]
     let options={
         let mut options=options;
@@ -168,7 +179,7 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
             && islo::sdk_spike::LocalPlugins::startup_material(&islo::model::config_dir().join("local-plugins"));
         #[cfg(not(feature="sdk-js"))]
         let installed=false;
-        islo::material::configure_startup(&mut options,compat_first,debug || installed);
+        islo::material::configure_startup(&mut options,compat_first,debug || lens || installed);
         options
     };
     run_with(compat_first,options,launch)

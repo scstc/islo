@@ -301,6 +301,16 @@ fn validate_task(item: &mut TodoItem, validate_due: bool) -> Result<(), String> 
     Ok(())
 }
 
+pub(crate) fn append_task(list: &mut TodoList, mut item: TodoItem) -> Result<usize, String> {
+    if list.items.len() >= 10000 {
+        return Err("Task limit reached".into());
+    }
+    validate_task(&mut item, true)?;
+    let index = list.items.len();
+    list.items.push(item);
+    Ok(index)
+}
+
 fn reference(index: usize, data: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, data);
     format!(
@@ -354,18 +364,13 @@ fn task_command(list: &mut TodoList, command: &Command, path: &Path) -> Result<V
     let index;
     match command {
         Command::TasksAdd { text, due, repeat } => {
-            if next.items.len() >= 10000 {
-                return Err("Task limit reached".into());
-            }
-            let mut item = TodoItem {
+            let item = TodoItem {
                 text: text.clone(),
                 due: due.clone(),
                 repeat: repeat.unwrap_or(0),
                 ..Default::default()
             };
-            validate_task(&mut item, true)?;
-            index = next.items.len();
-            next.items.push(item);
+            index = append_task(&mut next, item)?;
         }
         Command::TasksUpdate { reference, .. }
         | Command::TasksComplete { reference }
@@ -749,16 +754,11 @@ pub(crate) fn live(app: &mut App, command: &Command, directory: &Path) -> Result
         | Command::FocusReset {}
         | Command::FocusPhase { .. } => {
             match command {
-                Command::FocusStart {} => {
-                    if app.pomo.remaining <= 0.0 {
-                        app.pomo.remaining = app.phase_secs(app.pomo.phase);
-                    }
-                    app.pomo.running = true;
-                }
-                Command::FocusPause {} => app.pomo.running = false,
+                Command::FocusStart {} => app.set_focus_running(true),
+                Command::FocusPause {} => app.set_focus_running(false),
                 Command::FocusReset {} => {
                     app.pomo.running = false;
-                    app.pomo.remaining = app.phase_secs(app.pomo.phase);
+                    app.pomo.reset_remaining(app.phase_secs(app.pomo.phase));
                 }
                 Command::FocusPhase { phase } => {
                     let phase = match phase.as_str() {
@@ -769,7 +769,7 @@ pub(crate) fn live(app: &mut App, command: &Command, directory: &Path) -> Result
                     if app.pomo.phase != phase {
                         app.pomo.phase = phase;
                         app.pomo.running = false;
-                        app.pomo.remaining = app.phase_secs(phase);
+                        app.pomo.reset_remaining(app.phase_secs(phase));
                     }
                 }
                 _ => {}

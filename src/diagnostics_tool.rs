@@ -167,9 +167,8 @@ mod archive {
     }
 
     fn settings(text: &str) -> (Vec<&str>, Vec<&str>) {
-        use crate::app::BLUETOOTH_PAGE;
         use crate::model::{Dock, IslandShape, Skin};
-        const PAGE_COUNT: usize = BLUETOOTH_PAGE + 1;
+        const PAGE_COUNT: usize = crate::app::PAGE_NAMES.len();
         let mut display = Vec::new();
         let mut features = Vec::new();
         for line in text.lines() {

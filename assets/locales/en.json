@@ -2466,5 +2466,9 @@
   "无法删除数据源密钥": "Could not delete the data source key",
   "密钥须为 1–2048 个可打印 ASCII 字符": "The key must contain 1–2048 printable ASCII characters",
   "计费额度": "Billing quota",
-  "站点单位": "Site units"
+  "站点单位": "Site units",
+  "图片过大，请缩小后再试": "Image too large. Reduce its size and try again.",
+  "请选择可访问的文件，暂不处理文件夹": "Select accessible files. Folders are not supported.",
+  "处理任务已停止": "File processing stopped",
+  "时光岛": "Time Isle"
 }

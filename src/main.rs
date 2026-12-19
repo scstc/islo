@@ -15,6 +15,10 @@ mod graphics;
 struct Shell {
     app: App,
     canvas_size: egui::Vec2,
+    #[cfg(all(windows, feature = "sdk-js"))]
+    desktop_snow: islo::christmas_desktop::DesktopSnow,
+    #[cfg(windows)]
+    mcp: islo::mcp::Host,
     t0: Instant,
     interaction_interval: Duration,
     #[cfg(windows)]
@@ -113,6 +117,8 @@ struct Shell {
     /// 日程模块开启时才存在。
     cal: Option<islo::calendar::Service>,
     cal_sig: Option<(Vec<islo::calendar::Config>, bool)>,
+    task_cal: Option<islo::calendar::Service>,
+    task_cal_sig: Option<(Vec<islo::calendar::Config>, bool, bool)>,
     /// 置物架模块开启且记录剪贴板时才监听系统剪贴板。
     clipboard_watch: Option<islo::clipboard::Watcher>,
     quota: islo::quota::Service,
@@ -129,6 +135,11 @@ impl Shell {
         if mail_on!=self.mail.is_some() {self.mail=mail_on.then(islo::mail::Service::start);self.mail_sig=None;}
         let cal_on=self.app.module_on(app::CALENDAR_PAGE);
         if cal_on!=self.cal.is_some() {self.cal=cal_on.then(islo::calendar::Service::start);self.cal_sig=None;}
+        let tasks_on = self.app.task_calendar_active();
+        if tasks_on != self.task_cal.is_some() {
+            self.task_cal = tasks_on.then(islo::calendar::Service::start);
+            self.task_cal_sig = None;
+        }
         let clipboard_on=self.app.clipboard_active();
         if clipboard_on!=self.clipboard_watch.is_some() {
             self.clipboard_watch=if clipboard_on {let ctx=ctx.clone();islo::clipboard::watch(self.app.clipboard.clone(),move||ctx.request_repaint())}else{None};
@@ -215,8 +226,8 @@ impl Shell {
             self.material_failed = false;
         }
         // 通用设置的兼容渲染开关在重启时切换后端，期间沿用当前已加载的材质。
-        let Some(spec) = spec.filter(|spec| self.app.settings.render_compat
-            || self.app.material_active_id.as_deref() == Some(spec.id)) else {
+        let Some(spec) = spec.filter(|spec| spec.id == islo::material::GLASS_LENS_ID
+            || self.app.settings.render_compat || self.app.material_active_id.as_deref() == Some(spec.id)) else {
             if self.material.take().is_some() {
                 self.app.material_active_id = None;
                 self.material_source = None;
@@ -241,6 +252,7 @@ impl Shell {
             }
             return;
         };
+        let installed = spec.id != islo::material::GLASS_LENS_ID;
         match Runtime::load(state, spec.source, options) {
             Ok(runtime) => {
                 self.material_source = Some(spec.source.to_owned());
@@ -253,7 +265,7 @@ impl Shell {
                 self.material_source = None;
                 self.material_failed = true;
                 Self::restore_capture_preference(&mut self.app, self.native.as_mut());
-                disable_material(&mut self.app, ctx, error, true);
+                disable_material(&mut self.app, ctx, error, installed);
             }
         }
     }
@@ -319,6 +331,11 @@ impl Shell {
         #[cfg(windows)]
         let native = {
             let mut window = islo::native::Window::new(cc);
+            if app.settings.island_hotkey_enabled {
+                app.island_hotkey_error = !window.as_ref().is_some_and(|window| {
+                    window.set_island_hotkey(Some(&app.settings.island_hotkey))
+                });
+            }
             #[cfg(feature = "sdk-material")]
             let material_window = window.as_ref().and_then(islo::native::Window::material_window).is_some();
             #[cfg(not(feature = "sdk-material"))]
@@ -331,10 +348,12 @@ impl Shell {
             }
             window
         };
+        #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
+        let builtin_lens = app.effective_skin() == islo::model::Skin::GlassLens;
         #[cfg(all(windows, feature = "sdk-material"))]
         if let Some(error) = islo::material::take_startup_failure() {
             #[cfg(feature = "sdk-js")]
-            if !material_debug {
+            if !material_debug && !builtin_lens {
                 persist_material_failure(&mut app);
             }
             app.alert("材质加载失败", error, 0, false);
@@ -343,13 +362,15 @@ impl Shell {
         } else {
             #[cfg(feature = "sdk-js")]
             if !material_debug
-                && app.settings.render_compat
+                && (app.settings.render_compat || builtin_lens)
                 && app.material_spec().is_some()
                 && native.as_ref().and_then(islo::native::Window::material_window).is_none()
             {
-                let error = "无法使用 Direct3D 12 透明交换链，已恢复普通绘制";
+                let error = islo::tr!("无法使用 Direct3D 12 透明交换链，已恢复普通绘制", "Direct3D 12 transparency is unavailable. Standard rendering restored.");
                 islo::material::Runtime::report_failure(error);
-                persist_material_failure(&mut app);
+                if !builtin_lens {
+                    persist_material_failure(&mut app);
+                }
                 app.alert("材质加载失败", error, 0, false);
             }
         }
@@ -371,6 +392,10 @@ impl Shell {
         Self {
             app,
             canvas_size: egui::vec2(app::CANVAS_W,app::WIN_H),
+            #[cfg(all(windows, feature = "sdk-js"))]
+            desktop_snow: Default::default(),
+            #[cfg(windows)]
+            mcp: Default::default(),
             t0: Instant::now(),
             interaction_interval: islo::display_layout::DEFAULT_INTERACTION_INTERVAL,
             #[cfg(windows)]
@@ -445,6 +470,8 @@ impl Shell {
             mail_sig: None,
             cal: None,
             cal_sig: None,
+            task_cal: None,
+            task_cal_sig: None,
             clipboard_watch: None,
             quota: islo::quota::Service::start(), quota_sig: None, quota_at: PollClock::default(),
         }
@@ -587,6 +614,10 @@ impl Shell {
             },
             screen_locked,
             recording: false,
+            island_hotkey_pressed: {
+                #[cfg(windows)] { self.native.as_ref().is_some_and(|window| window.take_island_hotkey()) }
+                #[cfg(not(windows))] { false }
+            },
             fullscreen_hidden: {
                 #[cfg(windows)] {self.hidden}
                 #[cfg(not(windows))] {false}
@@ -642,6 +673,14 @@ impl eframe::App for Shell {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         islo::i18n::set_locale(ctx,self.app.settings.locale());
         let update_start=Instant::now();
+        #[cfg(all(windows, feature = "sdk-js"))]
+        {
+            let (enabled, options, actions) = self.app.christmas_frame_request();
+            if let Some(message) = self.desktop_snow.sync(enabled, options, actions, ctx) {
+                self.app.say(message);
+            }
+            self.app.christmas_renderer_state(self.desktop_snow.status, self.desktop_snow.take_snowman_knocked());
+        }
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         self.reconcile_material(ctx, _frame.wgpu_render_state());
         #[cfg(windows)]
@@ -964,6 +1003,21 @@ impl eframe::App for Shell {
             }
             while let Some(ev)=service.try_recv(){self.app.calendar_event(ev);}
         }
+        if let Some(service) = &self.task_cal {
+            let auto_sync = self.app.settings.calendar_tasks_auto_sync;
+            let dedicated = self.app.task_calendar_is_dedicated();
+            let read_tasks = self.app.settings.calendar_read_tasks && !cal_demo;
+            let same = self.task_cal_sig.as_ref().is_some_and(|(known, auto, source)| {
+                *auto == auto_sync && *source == dedicated
+                    && self.app.task_calendar_accounts().filter(|_| read_tasks).eq(known)
+            });
+            if !same {
+                let configs: Vec<_> = self.app.task_calendar_accounts().filter(|_| read_tasks).cloned().collect();
+                service.configure_tasks(configs.clone(), auto_sync, dedicated);
+                self.task_cal_sig = Some((configs, auto_sync, dedicated));
+            }
+            while let Some(event) = service.try_recv() { self.app.task_calendar_event(event); }
+        }
         #[cfg(feature="record")] let quota_demo=std::env::var("ISLO_QUOTA_DEMO").is_ok();
         #[cfg(not(feature="record"))] let quota_demo=false;
         if !quota_demo {
@@ -1002,6 +1056,8 @@ impl eframe::App for Shell {
                 out = Some(draw());
             });
         let Some(out) = out else { return };
+        #[cfg(windows)]
+        self.mcp.poll(&mut self.app, ctx, env.screen_locked);
         #[cfg(windows)]
         if !self.app.settings.dock.is_side() && self.next_horizontal_width(ctx.pixels_per_point()) != self.horizontal_width {
             ctx.request_repaint();
@@ -1173,9 +1229,13 @@ impl eframe::App for Shell {
                 }
                 Err(error) => {
                     self.material = None;
-                    let installed = self.app.material_active_id.take().is_some();
+                    let active = self.app.material_active_id.take();
                     #[cfg(feature = "sdk-js")]
-                    if installed {
+                    let installed = active.as_deref().is_some_and(|id| id != islo::material::GLASS_LENS_ID);
+                    #[cfg(not(feature = "sdk-js"))]
+                    let installed = active.is_some();
+                    #[cfg(feature = "sdk-js")]
+                    if active.is_some() {
                         self.material_source = None;
                         self.material_failed = true;
                     }
@@ -1266,7 +1326,11 @@ impl eframe::App for Shell {
                     #[cfg(windows)] if let Err(e)=islo::system::drag_file(&p){self.app.say(format!("无法拖出文件：{}",e.code()));}
                     ctx.input_mut(|i| i.pointer=Default::default());
                 },
-                Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status="已断开，不再读取 Windows 通知".into();}},
+                Cmd::DragText(text)=>{
+                    #[cfg(windows)] if let Err(e)=islo::system::drag_text(&text){self.app.say(islo::tr!("无法拖出文字：{}", "Could not drag out the text: {}";e.code()));}
+                    ctx.input_mut(|i| i.pointer=Default::default());
+                },
+                Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status=islo::tr!("已断开，不再读取 Windows 通知", "Disconnected from Windows notifications").into();}},
                 Cmd::Reveal(p)=>{let _=islo::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
                 Cmd::QuotaChooseFile=>{
                     #[cfg(windows)] match islo::system::pick_files_for(self.app.settings.locale().text("选择 AI 账号的登录 JSON 文件"),false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say("无法选择登录文件")}
@@ -1321,15 +1385,30 @@ impl eframe::App for Shell {
                 Cmd::MailManage(request)=>match &self.mail {Some(mail)=>mail.manage(request),None=>self.app.say(module_off())},
                 Cmd::CalendarTest(cfg,password)=>match &self.cal {Some(cal)=>cal.test(cfg,password),None=>self.app.say(module_off())},
                 Cmd::CalendarSync=>match &self.cal {Some(cal)=>cal.sync_now(),None=>self.app.say(module_off())},
+                Cmd::TaskCalendarTest(id,cfg,password)=>match &self.task_cal {Some(cal)=>cal.test_tasks(id,cfg,password),None=>self.app.say(module_off())},
+                Cmd::TaskCalendarSync=>match &self.task_cal {Some(cal)=>cal.sync_now(),None=>self.app.say(module_off())},
                 Cmd::CalendarMonth(month)=>if let Some(cal)=&self.cal {cal.view_month(month);},
                 Cmd::CalendarForget=>{
                     if let Err(error)=islo::calendar::forget_config(){self.app.say(&error);continue;}
                     if let Some(old)=self.app.forget_calendar(){islo::calendar::secrets::delete(&old);}
                     if let Some(cal)=&self.cal {
                         let configs=self.app.calendar_configs();
-                        cal.configure(configs.clone(),self.app.settings.calendar_auto_sync);
-                        self.cal_sig=Some((configs,self.app.settings.calendar_auto_sync));
+                        let auto_sync = self.app.settings.calendar_auto_sync;
+                        cal.configure(configs.clone(), auto_sync);
+                        self.cal_sig = Some((configs, auto_sync));
                     }
+                },
+                #[cfg(windows)]
+                Cmd::SetIslandHotkey { enabled, key } => {
+                    let binding = enabled.then_some(key.as_str());
+                    let applied = self.native.as_ref().is_some_and(|window| window.set_island_hotkey(binding));
+                    self.app.island_hotkey_error = !applied;
+                    if applied {
+                        self.app.settings.island_hotkey_enabled = enabled;
+                        self.app.settings.island_hotkey = key;
+                        self.app.settings.save();
+                    }
+                    ctx.request_repaint_of(App::settings_viewport_id());
                 },
                 Cmd::Focus => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
             }
@@ -1727,6 +1806,22 @@ mod open_path_tests {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--shelf-read") {
+        let Some(path) = std::env::args_os().nth(2) else { return std::process::ExitCode::FAILURE };
+        islo::run_shelf_reader(std::path::Path::new(&path));
+        return std::process::ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+        return match islo::mcp::run_stdio() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("岛仔 MCP：{error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(all(windows, feature = "sdk-js"))]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--codex-task-hook") {
         islo::sdk_spike::codex_tasks::run_hook();
@@ -1919,7 +2014,9 @@ fn run() -> eframe::Result<()> {
         #[cfg(all(windows, feature = "sdk-material"))]
         if islo::material::report_run_failure(&result) {
             #[cfg(feature = "sdk-js")]
-            if !islo::material::debug_requested() {
+            if !islo::material::debug_requested()
+                && !graphics::builtin_lens_selected(&islo::model::Settings::load())
+            {
                 use islo::sdk_spike::LocalPlugins;
                 let mut plugins = LocalPlugins::open(islo::model::config_dir().join("local-plugins"));
                 if let Err(error) = plugins.activate_material(None, false) {

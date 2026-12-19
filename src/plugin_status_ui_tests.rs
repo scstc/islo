@@ -412,8 +412,8 @@ fn plugin_page_order_drag_persists_across_restart_and_visibility() {
     h.app.settings_tab = crate::extras::SETTINGS_TAB_PAGES;
     h.app.open_settings();
 
-    // Keep the complete list visible, including the islo resident preview and world clock.
-    let size = egui::vec2(690.0, 2200.0);
+    // Keep the complete list visible, including the islo resident preview and world clock and Time Isle.
+    let size = egui::vec2(690.0, 2400.0);
     for _ in 0..2 {
         render_settings(&mut h, size, vec![]);
     }

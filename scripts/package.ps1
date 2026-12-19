@@ -14,6 +14,7 @@ try {
         $originalJobs = $env:CARGO_BUILD_JOBS
         $originalTestBuild = $env:DAOZAI_TEST_BUILD
         $originalBundledHalo = $env:DAOZAI_BUNDLED_HALO
+        $originalCpuProbe = $env:DAOZAI_BUNDLED_CPU_PROBE
         try {
             if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
             $env:CARGO_ENCODED_RUSTFLAGS = @('-C', 'target-feature=+crt-static', "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$projectRoot=islo", '-C', 'link-arg=/PDBALTPATH:%_PDB%') -join [char]0x1f
@@ -27,6 +28,9 @@ try {
                 $HaloExecutable = Join-Path $haloOutput 'dist/daozai-halo.exe'
             }
             $env:DAOZAI_BUNDLED_HALO = (Get-Item -LiteralPath $HaloExecutable).FullName
+            $cpuProbeOutput = Join-Path $targetDirectory 'cpu-temperature-probe'
+            & (Join-Path $projectRoot 'tools/cpu-temperature-probe/publish.ps1') -OutputDirectory $cpuProbeOutput | Out-Host
+            $env:DAOZAI_BUNDLED_CPU_PROBE = (Get-Item -LiteralPath (Join-Path $cpuProbeOutput 'CpuTemperatureProbe.exe')).FullName
             $trimFlags = $privatePaths | ForEach-Object { '"/d1trimfile:' + $_ + '"' }
             $env:CL = (@($originalCL) + $trimFlags) -join ' '
             cargo "+$Toolchain" build --locked --release --features sdk-js,sdk-material --bin islo --bin islo-cli --bin daozai-codex-adapter --target x86_64-pc-windows-msvc
@@ -37,6 +41,7 @@ try {
             $env:CARGO_BUILD_JOBS = $originalJobs
             $env:DAOZAI_TEST_BUILD = $originalTestBuild
             $env:DAOZAI_BUNDLED_HALO = $originalBundledHalo
+            $env:DAOZAI_BUNDLED_CPU_PROBE = $originalCpuProbe
         }
     }
     if (-not $Executable) {
