@@ -1,4 +1,5 @@
 //! 天气来源草稿、连接验证与安全启用。
+use crate::settings_search_focus::{self, Target};
 use crate::{app::{App,WEATHER_PAGE},extras::{settings_card,settings_hint,settings_label},settings_theme::color,qweather::{self,Client,Config,Error,Location}};
 use eframe::egui::{self,Color32,RichText};
 use std::sync::{Arc,atomic::{AtomicBool,Ordering},mpsc::Receiver};
@@ -238,7 +239,7 @@ impl App {
         settings_label(ui,locale.text("天气来源"));
         settings_card(ui,|ui|{
             let width=(ui.available_width()-ui.spacing().item_spacing.x)/2.0;
-            ui.horizontal(|ui|{
+            settings_search_focus::row(ui, Target::WeatherSource, |ui| ui.horizontal(|ui|{
                 for provider in [Provider::OpenMeteo,Provider::Qweather]{
                     let selected=self.weather_source.selected==provider;
                     if provider_option(ui,provider,selected,width).clicked()&& !selected{
@@ -248,7 +249,7 @@ impl App {
                         if provider==Provider::Qweather&&self.weather_source.client.is_none(){self.weather_source.config_open=true;}
                     }
                 }
-            });
+            }));
             ui.add_space(5.0);
             settings_hint(ui,&locale.format("当前生效：{0}{1}",&[("0",locale.text(self.weather_source.displayed.name()).into()),("1",if self.weather_source.selected!=self.weather_source.displayed{locale.text(" · 所选来源尚未应用").into()}else{String::new()})]));
             if self.weather_source.selected==Provider::OpenMeteo {

@@ -3806,3 +3806,6 @@ impl App {
         else {self.weather_source.close();}
     }
 }
+
+
+pub(crate) fn settings_sidebar_selected_color(ctx: &egui::Context) -> Color32 { settings_color(ctx, Color32::from_rgb(225, 230, 240), Color32::from_rgb(58, 64, 78)) }
