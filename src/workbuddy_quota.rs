@@ -6,7 +6,8 @@ use std::{io::Read,sync::mpsc,time::Duration};
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct Credits {pub remaining:f64,pub packages:Vec<(String,f64)>}
 impl Credits {
-    pub fn compact_in(&self,locale:crate::i18n::Locale)->String{super::deepseek::Balance{currency:"CNY".into(),total:self.remaining,granted:0.0,topped_up:0.0}.compact_in(locale).trim_start_matches('¥').to_owned()}
+    pub fn compact(&self,decimals:Option<u8>)->String{self.compact_in(crate::i18n::Locale::ZhCn,decimals)}
+    pub fn compact_in(&self,locale:crate::i18n::Locale,decimals:Option<u8>)->String{super::deepseek::Balance{currency:"CNY".into(),total:self.remaining,granted:0.0,topped_up:0.0}.compact_in(locale,decimals).trim_start_matches('¥').to_owned()}
     pub fn full(&self)->String{let text=super::deepseek::Balance{currency:"CNY".into(),total:self.remaining,granted:0.0,topped_up:0.0}.full(self.remaining);text.trim_start_matches('¥').trim_end_matches('0').trim_end_matches('.').to_owned()}
 }
 pub fn parse(value:&Value)->Result<Snapshot,String>{
@@ -252,7 +253,7 @@ impl Connect {
         assert!(snapshot.credits.is_some());
     }
     #[test]fn workbuddy_sums_valid_packages_and_rejects_missing_balance(){
-        let s=parse(&json!({"code":0,"data":{"Packages":[{"PackageCode":"base","CycleRemainCapacity":"1200"},{"PackageCode":"gift","CycleRemainCapacity":80}]}})).unwrap();let c=s.credits.unwrap();assert_eq!(c.remaining,1280.0);assert_eq!(c.compact_in(crate::i18n::Locale::ZhCn),"1.28k");assert_eq!(c.full(),"1,280");
+        let s=parse(&json!({"code":0,"data":{"Packages":[{"PackageCode":"base","CycleRemainCapacity":"1200"},{"PackageCode":"gift","CycleRemainCapacity":80}]}})).unwrap();let c=s.credits.unwrap();assert_eq!(c.remaining,1280.0);assert_eq!(c.compact(None),"1.28k");assert_eq!(c.full(),"1,280");
         for v in [json!({"code":0}),json!({"code":401}),json!({"code":0,"data":{"Packages":[{}]}}),json!({"code":0,"data":{"Packages":[{"CycleRemainCapacity":-1}]}})]{assert!(parse(&v).is_err());}
         assert_eq!(parse(&json!({"code":0,"data":{"Packages":[]}})).unwrap().credits.unwrap().remaining,0.0);
     }

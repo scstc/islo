@@ -56,9 +56,21 @@ impl Quota {
     pub(crate) fn compact_in(&self, locale: Locale) -> String {
         let Some(amount) = self.primary() else { return locale.text(self.unavailable_text()).into() };
         let value = amount.remaining_text_in(locale);
-        if amount.percent_limit() {
+        if amount.percent_limit() && amount.label!=GENERIC_BILLING_LABEL {
             locale.format("{0}剩余 {1}",&[("0",self.label_in(amount,locale).into()),("1",value)])
         } else { value }
+    }
+    #[cfg(test)]
+    fn pinned(&self,decimals:u8)->String{self.pinned_in(Locale::ZhCn,decimals)}
+    pub(crate) fn pinned_in(&self,locale:Locale,decimals:u8)->String{
+        if decimals>=4 {return self.compact_in(locale);}
+        let Some(a)=self.primary().filter(|a|!a.percent_limit()) else{return self.compact_in(locale)};
+        let n=a.remaining.unwrap();
+        // 极小余额不能四舍五入为零，极大值沿用科学计数法。
+        if n.abs()<10f64.powi(-i32::from(decimals)) || n.abs()>=1e12 {return self.compact_in(locale);}
+        let raw=format!("{:.*}",decimals as usize,n);
+        let short=if decimals==0{&raw}else{raw.trim_end_matches('0').trim_end_matches('.')};
+        format!("{short} {}",a.unit_in(locale))
     }
     #[cfg(test)]
     pub(crate) fn compact(&self) -> String { self.compact_in(Locale::ZhCn) }
@@ -202,6 +214,13 @@ pub fn parse_one_api(subscription:&Value,usage:&Value)->Result<Snapshot,String> 
     let remaining=if ambiguous {None}else{Some(limit-used)};
     let windows=remaining.and_then(|r|window(GENERIC_BILLING_LABEL,limit,r,None,None)).into_iter().collect();
     Ok(snapshot(Kind::OneApi,vec![amount(GENERIC_BILLING_LABEL,"站点单位",remaining,if ambiguous{None}else{Some(limit)},Some(used),false,Scope::Billing)],expiry(&subscription["access_until"]),windows))
+}
+
+impl Snapshot {
+    pub(crate) fn sub2api_periods(&self)->bool {
+        self.relay.as_ref().is_some_and(|q|q.source==Kind::Sub2Api.name() && q.primary().is_none()
+            && q.amounts.iter().any(|a|matches!(a.scope,Scope::Key))) && self.windows.iter().any(|w|w.seconds.is_some())
+    }
 }
 
 pub fn parse_sub2api(v:&Value)->Result<Snapshot,String> {
@@ -508,6 +527,18 @@ mod tests {
         let base=normalize_base_url("https://relay.example/v1/v1").unwrap();assert_eq!(base,"https://relay.example/v1/v1");
         assert_eq!(validate_base_url(&base).unwrap(),base);
     }
+    #[test] fn pinned_relay_decimals_only_shorten_numeric_balances(){
+        for (n,digits,want) in [(12.3456,2,"12.35"),(12.3001,2,"12.3"),(100.01,0,"100"),(-1.239,2,"-1.24"),(0.,2,"0"),(0.0032,2,"0.0032"),(-0.0001,1,"-0.0001"),(12.3456,4,"12.3456")] {
+            let q=Quota{source:"测试".into(),expires_at:None,amounts:vec![amount("余额","USD",Some(n),None,None,false,Scope::Account)]};
+            assert_eq!(q.pinned(digits),format!("{want} USD"));
+            assert_eq!(q.pinned(4),q.compact());
+            assert!(q.full().contains(&q.compact()));
+        }
+        let quota=Quota{source:"测试".into(),expires_at:None,amounts:vec![amount("每日","USD",Some(3.),Some(10.),Some(7.),false,Scope::Subscription)]};
+        assert_eq!(quota.pinned(1),"每日剩余 30%");
+        let empty=Quota{source:"测试".into(),expires_at:None,amounts:vec![]};
+        assert_eq!(empty.pinned(1),"余额暂不可查询");
+    }
     #[test] fn compact_names_the_exhausted_limiting_window(){
         let q=Quota{source:"Sub2API".into(),expires_at:None,amounts:vec![amount("每日","USD",Some(10.0),Some(10.0),Some(0.0),false,Scope::Subscription),amount("每周","USD",Some(0.0),Some(20.0),Some(20.0),false,Scope::Subscription)]};
         assert_eq!(q.compact(),"每周剩余 0%");
@@ -683,8 +714,8 @@ mod tests {
     }
     #[test] fn compatible_billing_ratio_matches_the_settings_and_survives_old_cache() {
         let q=parse_one_api(&json!({"object":"billing_subscription","hard_limit_usd":100}),&json!({"object":"list","total_usage":7900})).unwrap().relay.unwrap();
-        assert_eq!(q.compact(),"计费额度剩余 21%");
-        assert_eq!(q.compact_in(Locale::En),"Billing quota remaining: 21%");
+        assert_eq!(q.compact(),"21%");
+        assert_eq!(q.compact_in(Locale::En),"21%");
         assert_eq!(q.primary().unwrap().remaining_text(),"21%");
         assert!(!q.full().contains("余额暂不可查询"));
         let mut old=serde_json::to_value(&q).unwrap();old["amounts"][0]["scope"]=json!("Unknown");

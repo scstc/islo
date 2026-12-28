@@ -777,6 +777,7 @@
   "Windows 暂不允许读取通知：{0}。请检查通知访问权限与应用身份。": "Windows denied notification access: {0}. Check notification permissions and app identity.",
   "添加文件到置物架": "Add files to shelf",
   "工作日历": "Work calendar",
+  "工作台": "Workbench",
   "邮件 · {0}": "Email · {0}",
   "本机日程": "Local calendar",
   "待开始": "Upcoming",

@@ -295,6 +295,29 @@ fn canvas_action_dispatch_discards_the_previous_revision() -> Result<()> {
 }
 
 #[test]
+fn multiline_capacity_is_available_on_refresh_and_submit() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("main.js"), r#"
+function refresh(input) {
+    return {status:{state:"idle",label:"便签",
+        fields:[{key:"note",label:"正文",max:input.multiline_max_chars || 200,multiline:true}],
+        actions:[{id:"save",label:"保存"}]}};
+}
+function action(input) {
+    return {storage:{note:input.action.form.note,limit:input.multiline_max_chars},status:{state:"idle",label:"已保存"}};
+}"#)?;
+    let mut host = fixture.host()?;
+    let text = "一行🧷\n".repeat(250);
+    let rev = revision(&host);
+    host.interactions.forms.insert(ID.to_owned(), FormDraft { revision: rev, values: Values::from([("note".into(), text.clone())]) });
+    assert!(host.submit_action(&egui::Context::default(), ID, rev, ClickTarget::Button(0)));
+    settle(&mut host);
+    assert_eq!(host.records[ID].storage["note"], text);
+    assert_eq!(host.records[ID].storage["limit"], 1000);
+    Ok(())
+}
+
+#[test]
 fn timer_refresh_keeps_the_edited_field_and_accepts_other_new_defaults() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::write(fixture.root.join("main.js"), r#"
@@ -343,6 +366,17 @@ function refresh() {
     let body = host.interactions.notices[ID].body.as_deref().unwrap();
     assert_eq!(body.chars().count(), 120);
     assert!(body.ends_with('🌙'));
+    Ok(())
+}
+
+#[test]
+fn notice_error_includes_path_and_length_without_title_text() -> Result<()> {
+    let mut notice: ScriptNotice = serde_json::from_value(json!({
+        "id":"one", "title":"私".repeat(41)
+    }))?;
+    let error = notice.validate(&mut Vec::new()).unwrap_err().to_string();
+    assert!(error.contains("notice.title") && error.contains("41") && error.contains("40"), "{error}");
+    assert!(!error.contains('私'));
     Ok(())
 }
 
@@ -667,6 +701,51 @@ fn device_use_consent_is_per_plugin_and_revoking_it_discards_queued_events() -> 
 }
 
 #[cfg(windows)]
+#[test]
+fn script_notice_page_target_is_opt_in_and_never_accepts_another_id() -> Result<()> {
+    let notice:ScriptNotice=serde_json::from_value(json!({
+        "id":"one","title":"班次提醒","body":"到下班时间了","openPage":true
+    }))?;
+    let fixture=Fixture::new()?;
+    let mut host=fixture.host()?;
+    host.interactions.notices.insert(ID.into(),notice);
+    let events=host.take_script_notices(true,0);
+    assert!(matches!(&events[..],[crate::plugin_notice::Event::Completed(card)]
+        if card.open_page && card.source==format!("sdk:{ID}") && card.session.is_none()));
+    let regular:ScriptNotice=serde_json::from_value(json!({"id":"old","title":"便签"}))?;
+    assert!(!regular.open_page);
+    assert!(serde_json::from_value::<ScriptNotice>(json!({
+        "id":"two","title":"班次提醒","openPage":"another.plugin"
+    })).is_err());
+    Ok(())
+}
+
+#[test]
+fn script_notice_open_page_support_allows_old_host_fallback() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::write(fixture.root.join("main.js"), r#"
+function refresh(input) {
+    const notice = {id:"one",title:"班次提醒",body:"到下班时间了"};
+    if (input.supports_notice_open_page === true) notice.openPage = true;
+    return {status:{state:"idle",label:"已更新"}, notice};
+}
+"#)?;
+    let host = fixture.host()?;
+    assert!(host.interactions.notices[ID].open_page, "声明提醒和状态页的插件需要能检测到跳转支持");
+
+    let plain = Fixture::new()?;
+    let mut manifest: Value = serde_json::from_str(MANIFEST)?;
+    manifest["capabilities"].as_array_mut().unwrap().retain(|c| c != "notice");
+    fs::write(&plain.manifest, manifest.to_string())?;
+    fs::write(plain.root.join("main.js"), r#"
+function refresh(input) {
+    return {status:{state:"idle",label: "supports_notice_open_page" in input ? "误报" : "普通状态页"}};
+}
+"#)?;
+    assert_eq!(shown(&plain.host()?), "普通状态页");
+    Ok(())
+}
+
 #[test]
 fn notices_respect_disable_deduplication_cooldown_and_restart() -> Result<()> {
     use crate::plugin_notice::Event;

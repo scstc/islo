@@ -1,6 +1,6 @@
 # islo
 
-islo 是基于 [岛仔（Daozai）](https://github.com/Renly1994/xiaotang-daozai) 的独立桌面工具分支，保留原作的 MIT 许可证与第三方署名。本分支已同步上游 v0.6.72 及后续验收更新，并保留世界时钟、离线地球、中英文切换、Agent CLI 和 Outlook 授权。
+islo 是基于 [岛仔（Daozai）](https://github.com/Renly1994/xiaotang-daozai) 的独立桌面工具分支，保留原作的 MIT 许可证与第三方署名。本分支已同步上游 v0.6.81，并保留世界时钟、离线地球、中英文切换、Agent CLI 和 Outlook 授权。
 
 - 当前开发分支为 `26.4.4`，首个发布版本为 `26.4.4.1`。完整版本由 `VERSION` 文件统一管理。
 - 安装包：`islo-Setup-v<版本>-x64.exe`；免安装包：`islo-v<版本>-windows-x64.zip`。
@@ -36,24 +36,39 @@ tests/                 集成与安装测试
 <div align="center">
 <img src="assets/islo-logo.png" width="112" alt="islo" />
 
-# islo
 
 **一座小岛，装下桌面日常。**
 
-Windows 桌面信息岛，抬眼就能看消息、歌词、日程、天气、系统性能、蓝牙电量和 AI 额度。
+免费开源的 Windows 桌面灵动岛。收起时看歌词和未读提醒，鼠标靠近就能切歌、复制邮件验证码、安排今天的事。
 
 [![Release](https://img.shields.io/github/v/release/scstc/islo?color=6d65ff&label=下载)](https://github.com/scstc/islo/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4)](#安装与更新)
+[![Windows 10 / 11 x64](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4)](#安装与更新)
 [![License](https://img.shields.io/badge/License-MIT-3cbf91)](LICENSE)
 [![CI](https://github.com/scstc/islo/actions/workflows/ci.yml/badge.svg)](https://github.com/scstc/islo/actions/workflows/ci.yml)
 
 [下载 Windows 版](https://github.com/scstc/islo/releases/latest) · [使用指南](docs/USAGE.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/scstc/islo/issues)
 
+首次安装选 `islo-Setup`，免安装选 ZIP。
+
 </div>
 
 islo 是一款开源的 Windows 桌面小工具。平时收起在屏幕边缘，鼠标靠近就展开；切歌、看日程、复制验证码、记一条待办，都能顺手完成。小岛里的伙伴会眨眼、打盹、喝水，也会跟着音乐唱歌。
 
-你可以选刘海或胶囊，放在顶部、左侧或右侧，只保留自己需要的功能。islo 使用 Rust 和 egui 构建，不依赖 Electron。
+你可以选刘海或胶囊，放在顶部、底部、左侧、右侧或任务栏，只保留自己需要的功能。islo 使用 Rust 和 egui 构建，不依赖 Electron。
+
+## 第一次打开，先试试这三件事
+
+1. **放一首歌。** 鼠标移到屏幕顶部的小岛上，切到音乐页，试试切歌和拖动进度条。开启「岛上歌词」后，收起时也能看一行歌词。
+2. **把文件拖到岛上。** 在置物架里暂存几份文件，切到聊天窗口，勾选文件后一起拖出去。移除置物架记录会保留原文件。
+3. **安排今天的事。** 在「设置 → 通用」开启工作台，按 `Ctrl + Shift + 空格` 唤起，把待办拖到时间轴上设置提醒。
+
+从系统托盘打开设置，在「页面管理」里只留下常用页。想少点几次鼠标，可以在「通用」开启 **悬停切换页面**。指针在常驻功能或快捷入口上停留约 200 毫秒就能切页。这个选项默认关闭。
+
+## 工作台与会议提醒
+
+工作台把日程、待办、消息、置物架和剪贴板放在同一页。把消息拖到时间轴上可以生成待办，收到带入会链接的会议提醒时，点一下就能在浏览器中打开链接。
+
+共享屏幕前可开启 **演示保护**。islo 会收起私信提醒，把新消息留到会后回顾，会议提醒照常出现。演示保护只影响 islo 内的显示，其他应用的弹窗需要单独管理。
 
 ## 新消息提醒
 
@@ -71,17 +86,28 @@ islo 是一款开源的 Windows 桌面小工具。平时收起在屏幕边缘，
 
 ![五款皮肤：经典黑、奶油、毛玻璃浅色、毛玻璃深色、悬浮云；刘海和胶囊两种形态](docs/images/readme/appearance.webp)
 
-**五款皮肤 × 两种形态，自由搭配。** 经典黑、奶油、毛玻璃·浅、毛玻璃·深和「悬浮云」，都能搭配刘海或胶囊。毛玻璃透出身后的桌面；悬浮云随专辑封面换色，光晕跟着鼠标移动。
+上图是五种搭配示例。可以选刘海或胶囊，试试随专辑封面换色的「悬浮云」，也可以换上落雪、细雨等动态皮肤。岛上的小伙伴会眨眼、打盹、喝水，还会跟着音乐唱歌。
 
-![顶部、左侧和右侧停靠，以及侧边收起与展开状态](docs/images/readme/docking.webp)
-
+- **把小岛放进任务栏**。按住展开面板里的日期时间，拖到底部横向任务栏的空位。空间不足或任务栏自动隐藏时，小岛会退回底部停靠。
 - **四边停靠**：顶部和底部横向排列，底部向上展开，会跟随自动隐藏的任务栏。左右侧边收起为竖向胶囊，鼠标靠近后从屏幕边缘展开。
 - **大小与位置可调**：岛体大小支持 80%–300%，展开面板放不下时会自动缩小。上下停靠可左右移动，侧边可上下调整。展开后按住日期时间，可以切换停靠边或把小岛拖到另一块屏幕。
 - **OLED 像素偏移**（默认关闭）：收起静止时沿停靠边缓慢移动几个像素，帮助减轻 OLED 静态显示留下的痕迹。
 - **多屏与自动避让**：跟随主屏或固定到指定显示器。前台浏览器或自定义应用的窗口遮住岛时，岛会收成贴边细线。切到插件浮窗时，如果名单里的宿主窗口仍遮住岛，岛会继续避让。
 - **按习惯显示**：支持极简模式、12／24 小时制，以及功能页面开关与拖动排序。
 
-在 **设置 → 外观** 和 **设置 → 位置** 中调整。岛上单行歌词目前支持顶部停靠。
+在 **设置 → 外观／位置** 里分别调整皮肤、形态和停靠。岛上单行歌词支持顶部和底部停靠。
+
+在 **设置 → 通用** 开启「在截图和录屏中隐藏islo」后，桌面照常显示小岛，兼容的截图和录屏工具会略过它。该选项需要 Windows 10 2004 或更新版本。
+
+## 插件集市
+
+打开 **设置 → 插件 → 集市**，点进插件详情查看功能和所需权限。安装后，在「已安装」里可以更新、停用插件，也可以点设置路径跳到对应选项。
+
+![islo插件集市，展示液态玻璃、我的日子和现货金价](docs/images/readme/plugin-market.webp)
+
+可以用 **便签本** 随手记下想法，用 **冲泡计时** 记录每一泡茶的时间，或加上 **世界时钟** 看异地时间。集市里还有外观材质、页面快捷切换和无线设备兼容包。
+
+[浏览上游插件仓](https://github.com/Renly1994/xiaotang-daozai-plugins)
 
 ## 听歌时，歌词就在抬眼处
 
@@ -190,7 +216,7 @@ islo 是一款开源的 Windows 桌面小工具。平时收起在屏幕边缘，
 
 ## 安装与更新
 
-前往 **[最新正式版](https://github.com/scstc/islo/releases/latest)**，按使用习惯选择：
+前往 **[最新正式版](https://github.com/scstc/islo/releases/latest)**，展开 **Assets**，从下面两种程序包中选一个。`Source code` 是供开发者编译的源码。
 
 | 下载文件 | 使用方式 |
 | --- | --- |
@@ -202,7 +228,7 @@ islo 是一款开源的 Windows 桌面小工具。平时收起在屏幕边缘，
 
 **更新**：启动后自动检查 islo 正式版。支持应用内下载、校验后重启更新，也可从发布页下载覆盖安装；升级保留原设置和数据，卸载同样保留用户数据。也可以在「设置 → 关于」手动检查。
 
-自动更新提示集中在启动时，稍晚查到的版本可在「关于」查看。需要反馈问题时，可以从设置、开始菜单或免安装包使用「收集岛仔诊断」，直接生成 ZIP 文件。
+遇到卡顿或异常时，请在 [问题反馈](https://github.com/Renly1994/xiaotang-daozai/issues) 里写清版本、发生时间和复现步骤。需要日志时，打开「设置 → 关于 → 收集诊断」生成 ZIP。分享前请检查附件，遮住截图里的账号、验证码和私人消息。
 
 **系统**：Windows 10／11 x64。默认使用 OpenGL，初始化失败时自动尝试 Direct3D 12。Windows 11 已进行本机实测，Windows 10、不同显卡及多屏组合仍需更多反馈。暂不提供 macOS、Linux 或 ARM64 成品包。
 
@@ -238,18 +264,18 @@ QQ 收信、邮件日程和飞书个人日历已进行真实账号测试。其�
 <details>
 <summary id="从源码构建与参与开发"><b>从源码构建与参与开发</b></summary>
 
-需要 Rust stable、MSVC C++ 构建工具和 Windows SDK。
+islo 使用 Rust 和 egui 构建，不依赖 Electron。需要 Rust stable、MSVC C++ 构建工具和 Windows SDK。以下命令包含正式版的脚本和材质插件支持。
 
 ```powershell
 rustup default stable-x86_64-pc-windows-msvc
-cargo build --locked --release --bin islo --bin islo-cli
+cargo build --locked --release --bin islo --bin islo-cli --features sdk-js,sdk-material
 .\target\release\islo.exe
 ```
 
 运行测试及打包：
 
 ```powershell
-cargo test --locked --all-targets --features record -- --test-threads=1
+cargo test --locked --all-targets --features record,sdk-js,sdk-material -- --test-threads=1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
 ```
 

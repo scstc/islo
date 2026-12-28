@@ -37,6 +37,7 @@ mod task_reminder;
 mod agent_mail;
 mod agent_input;
 mod outlook;
+mod hover_navigation;
 #[cfg(windows)]
 pub mod mcp;
 pub mod messenger;
@@ -64,6 +65,9 @@ pub mod lyrics;
 mod lyrics_style;
 #[cfg(feature="sdk-js")]
 pub(crate) mod music_bar;
+pub(crate) mod meeting_link;
+pub mod office;
+mod weather_skin;
 pub mod mail;
 pub mod mail_format;
 mod mail_reader;

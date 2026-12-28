@@ -14,7 +14,19 @@ $hasCli = $false
 $cliExisted = $false
 $cliReplaced = $false
 $replaced = $false
+$backupReady = $false
+$cliBackupReady = $false
 $exited = $false
+function Invoke-WithFileRetry([scriptblock]$Operation) {
+    for ($attempt = 0; ; $attempt++) {
+        try { return (& $Operation) } catch {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            # 文件扫描和退出中的进程可能暂时阻止读取或替换。
+            if ($code -notin @(5,32,33,1175,1224) -or $attempt -ge 24) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
 function Test-LinkedPath([string]$PathToCheck) {
     $ancestor = [IO.Path]::GetFullPath($PathToCheck)
     while ($ancestor) {
@@ -25,6 +37,23 @@ function Test-LinkedPath([string]$PathToCheck) {
 }
 function Assert-PlainPath([string]$PathToCheck) {
     if (Test-LinkedPath $PathToCheck) { throw (Text '更新目录不能包含目录链接。' 'Update folders cannot contain directory links.') }
+}
+function Restore-UpdateBackup([string]$Path, [string]$BackupPath, [string]$ExpectedHash) {
+    Assert-PlainPath $Path
+    if ([IO.File]::Exists($Path) -and (Invoke-WithFileRetry { (Get-FileHash -LiteralPath $Path).Hash }) -eq $ExpectedHash) { return $true }
+    $restore = Join-Path $targetDir ('islo-restore-' + [Guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        Assert-PlainPath $BackupPath
+        Invoke-WithFileRetry { [IO.File]::Copy($BackupPath, $restore) }
+        if ((Invoke-WithFileRetry { (Get-FileHash -LiteralPath $restore).Hash }) -ne $ExpectedHash) {
+            throw (Text '备份校验失败。' 'Backup verification failed.')
+        }
+        Invoke-WithFileRetry {
+            if ([IO.File]::Exists($Path)) { [IO.File]::Replace($restore, $Path, [NullString]::Value) }
+            else { [IO.File]::Move($restore, $Path) }
+        }
+        return (Invoke-WithFileRetry { (Get-FileHash -LiteralPath $Path).Hash }) -eq $ExpectedHash
+    } finally { Remove-Item -LiteralPath $restore -Force -ErrorAction SilentlyContinue }
 }
 function Resolve-UpdateRoot([string]$Directory) {
     $path = [IO.Path]::GetFullPath($Directory)
@@ -102,7 +131,9 @@ try {
         $cliActual = [Diagnostics.FileVersionInfo]::GetVersionInfo($cliStaged).FileVersion
         if ($cliActual -ne $version -and $cliActual -ne "$version.0") { throw (Text 'CLI 版本不匹配。' 'CLI version mismatch.') }
         Assert-PlainPath $cliTarget
+        $cliNewHash = Invoke-WithFileRetry { (Get-FileHash -LiteralPath $cliStaged).Hash }
     }
+    $newHash = Invoke-WithFileRetry { (Get-FileHash -LiteralPath $staged).Hash }
     Set-Content -LiteralPath (Join-Path $workRoot 'ready') -Value 'ok'
     if ($ParentProcessId -gt 0) {
         $parent = Get-Process -Id $ParentProcessId -ErrorAction SilentlyContinue
@@ -110,18 +141,86 @@ try {
     }
     $exited = $true
     # 缓存可能启用 EFS；先复制备份，避免原子替换时跨加密边界移动旧程序。
-    [IO.File]::Copy($target, $backup, $true)
-    [IO.File]::Replace($staged, $target, [NullString]::Value)
+    Assert-PlainPath $backup
+    Invoke-WithFileRetry { [IO.File]::Copy($target, $backup) }
+    $oldHash = Invoke-WithFileRetry { (Get-FileHash -LiteralPath $target).Hash }
+    if ((Invoke-WithFileRetry { (Get-FileHash -LiteralPath $backup).Hash }) -ne $oldHash) { throw (Text '原版本备份校验失败。' 'Previous executable backup verification failed.') }
+    $backupReady = $true
+    Invoke-WithFileRetry { [IO.File]::Replace($staged, $target, [NullString]::Value) }
     $replaced = $true
     if ($hasCli) {
         $cliExisted = Test-Path -LiteralPath $cliTarget
         if ($cliExisted) {
-            [IO.File]::Copy($cliTarget, $cliBackup, $true)
-            [IO.File]::Replace($cliStaged, $cliTarget, [NullString]::Value)
-        } else { [IO.File]::Move($cliStaged, $cliTarget) }
+            $cliOldHash = Invoke-WithFileRetry { (Get-FileHash -LiteralPath $cliTarget).Hash }
+            Assert-PlainPath $cliBackup
+            Invoke-WithFileRetry { [IO.File]::Copy($cliTarget, $cliBackup) }
+            if ((Invoke-WithFileRetry { (Get-FileHash -LiteralPath $cliBackup).Hash }) -ne $cliOldHash) { throw (Text '原 CLI 备份校验失败。' 'Previous CLI backup verification failed.') }
+            $cliBackupReady = $true
+            Invoke-WithFileRetry { [IO.File]::Replace($cliStaged, $cliTarget, [NullString]::Value) }
+        } else { Invoke-WithFileRetry { [IO.File]::Move($cliStaged, $cliTarget) } }
         $cliReplaced = $true
+        if ((Invoke-WithFileRetry { (Get-FileHash -LiteralPath $cliTarget).Hash }) -ne $cliNewHash) { throw (Text '更新后的 CLI 校验失败。' 'Updated CLI verification failed.') }
     }
-    if (-not $NoRestart) { Start-Process -FilePath $target -WorkingDirectory $targetDir -WindowStyle Hidden }
+    if ((Invoke-WithFileRetry { (Get-FileHash -LiteralPath $target).Hash }) -ne $newHash) { throw (Text '更新后的程序校验失败。' 'Updated executable verification failed.') }
+    if (-not $NoRestart) {
+        $app = Start-Process -FilePath $target -WorkingDirectory $targetDir -WindowStyle Hidden -PassThru
+        try {
+            if ($app.WaitForExit(2000) -and $app.ExitCode -ne 0) { throw (Text '新版 islo 启动时异常退出。' 'The new version of islo exited during startup.') }
+        } finally { $app.Dispose() }
+    }
+    if (-not [IO.File]::Exists($target)) { throw (Text '更新后的程序已不在原位置。' 'The updated executable is missing.') }
+} catch {
+    $message = $_.Exception.GetBaseException().Message
+    if ($exited) {
+        $original = $false
+        $cliOriginal = $true
+        try {
+            if ($backupReady) { $original = Restore-UpdateBackup $target $backup $oldHash }
+            else { $original = [IO.File]::Exists($target) }
+        } catch { $message += Text "`r`n恢复主程序失败：$($_.Exception.GetBaseException().Message)" "`r`nCould not restore the app: $($_.Exception.GetBaseException().Message)" }
+        try {
+            if ($cliBackupReady) { $cliOriginal = Restore-UpdateBackup $cliTarget $cliBackup $cliOldHash }
+            elseif ($cliReplaced -and -not $cliExisted) {
+                Assert-PlainPath $cliTarget
+                Invoke-WithFileRetry { [IO.File]::Delete($cliTarget) }
+            }
+        } catch {
+            $cliOriginal = $false
+            $message += Text "`r`n恢复 CLI 失败：$($_.Exception.GetBaseException().Message)" "`r`nCould not restore the CLI: $($_.Exception.GetBaseException().Message)"
+        }
+        if ($original -and $cliOriginal) {
+            $message += Text "`r`n原版本已保留，可稍后重试。程序位置：$target" "`r`nThe previous version was kept. Retry later. Executable: $target"
+            if (-not $NoRestart) {
+                try { Start-Process -FilePath $target -WorkingDirectory $targetDir -WindowStyle Hidden }
+                catch { $message += Text "`r`n无法自动启动，请手动打开 islo。" "`r`nCould not restart islo. Open it manually." }
+            }
+        } else {
+            $message += Text "`r`n未能确认原版本，请从官方下载页重新安装到原目录：$targetDir" "`r`nThe previous version could not be verified. Download the installer and reinstall into: $targetDir"
+            if ($backupReady -and [IO.File]::Exists($backup)) { $message += Text "`r`n原版本备份：$backup" "`r`nPrevious executable backup: $backup" }
+            if ($cliBackupReady -and [IO.File]::Exists($cliBackup)) { $message += Text "`r`n原 CLI 备份：$cliBackup" "`r`nPrevious CLI backup: $cliBackup" }
+        }
+    }
+    if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    if ($workChecked) {
+        try {
+            $errorPath = Join-Path $workRoot 'error.txt'
+            Assert-PlainPath $errorPath
+            [IO.File]::WriteAllText($errorPath, $message)
+            if ($NoRestart) {
+                $archive = Join-Path $workRoot 'update.zip'
+                Assert-PlainPath $archive
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+            }
+        } catch { }
+    }
+    if ($exited -and -not $NoRestart) {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show((Text "更新未完成：$message" "Update failed: $message"), (Text 'islo 更新' 'islo update')) | Out-Null
+    }
+    exit 1
+}
+# 附带的安装信息维护失败时，不回滚已启动的程序。
+try {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\islo'
     $registered = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
     $registeredDir = $null
@@ -144,37 +243,8 @@ try {
         }
         try { $scripts = Join-Path $targetDir 'scripts'; if ((Test-Path -LiteralPath $scripts) -and -not (Get-ChildItem -LiteralPath $scripts -Force)) { Remove-Item -LiteralPath $scripts -Force } } catch { }
     }
-    # 只清理已经确认位于专用缓存内的本次更新目录。
-    if ($workRoot.StartsWith($cacheRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        try { Assert-PlainPath $workRoot; Remove-Item -LiteralPath $workRoot -Recurse -Force } catch { }
-    }
-} catch {
-    $message = $_.Exception.Message
-    if ($replaced -and (Test-Path -LiteralPath $backup)) { [IO.File]::Copy($backup, $target, $true) }
-    if ($cliReplaced) {
-        if ($cliExisted) { [IO.File]::Copy($cliBackup, $cliTarget, $true) }
-        elseif (Test-Path -LiteralPath $cliTarget) { Remove-Item -LiteralPath $cliTarget -Force }
-    }
-    if ($staged -and (Test-Path -LiteralPath $staged)) { Remove-Item -LiteralPath $staged -Force }
-    if ($cliStaged -and (Test-Path -LiteralPath $cliStaged)) { Remove-Item -LiteralPath $cliStaged -Force }
-    if (-not $exited -or $NoRestart) {
-        if ($workChecked) {
-            $errorPath = Join-Path $workRoot 'error.txt'
-            Assert-PlainPath $errorPath
-            [IO.File]::WriteAllText($errorPath, $message)
-            if ($NoRestart) {
-                try {
-                    $archive = Join-Path $workRoot 'update.zip'
-                    Assert-PlainPath $archive
-                    Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-                } catch { }
-            }
-        }
-        exit 1
-    }
-    if ($exited) { Start-Process -FilePath $target -WorkingDirectory $targetDir -WindowStyle Hidden }
-    Add-Type -AssemblyName System.Windows.Forms
-    $failureText = Text "更新未完成：$message`r`n原版本已保留，可稍后重试或通过浏览器下载。" "Update failed: $message`r`nThe previous version was kept. Retry later or download in your browser."
-    [System.Windows.Forms.MessageBox]::Show($failureText, (Text 'islo更新' 'islo update')) | Out-Null
-    exit 1
+} catch { }
+# 只清理已经确认位于专用缓存内的本次更新目录。
+if ($workRoot.StartsWith($cacheRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    try { Assert-PlainPath $workRoot; Remove-Item -LiteralPath $workRoot -Recurse -Force } catch { }
 }

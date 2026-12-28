@@ -254,15 +254,35 @@ FunctionEnd
 !insertmacro ClosedCheck ""
 !insertmacro ClosedCheck "un."
 
+; 扫描程序可能短暂占用旧文件。写入失败时不能继续登记新版本。
+!macro InstallExecutable ID Output Source
+  SetOverwrite try
+  retry_${ID}:
+    StrCpy $1 10
+  write_${ID}:
+    ClearErrors
+    File /oname=${Output} "${Source}"
+    IfErrors 0 ready_${ID}
+    IntOp $1 $1 - 1
+    ${If} $1 > 0
+      Sleep 200
+      Goto write_${ID}
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "无法写入 ${Output}。请关闭占用文件的程序，确认安装目录可写后重试。" /SD IDCANCEL IDRETRY retry_${ID}
+    Abort
+  ready_${ID}:
+  SetOverwrite on
+!macroend
+
 Section "安装"
   Call CheckClosed
   ; 静默安装的 /D 路径同样遵循专用文件夹规则。
   Call EnsureOwnFolder
   Call ValidateDirectory
+  SetErrorLevel 1
   SetOutPath "$INSTDIR"
-  SetOverwrite on
-  File /oname=islo.exe "${SOURCE_EXE}"
-  File /oname=islo-cli.exe "${SOURCE_CLI}"
+  !insertmacro InstallExecutable program islo.exe "${SOURCE_EXE}"
+  !insertmacro InstallExecutable cli islo-cli.exe "${SOURCE_CLI}"
   File "${PROJECT_DIR}\LICENSE"
   File "${PROJECT_DIR}\LICENSES.md"
   File "${PROJECT_DIR}\THIRD_PARTY_NOTICES.txt"
@@ -304,6 +324,7 @@ Section "安装"
   IntOp $0 $0 + 8
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
   Delete "$INSTDIR\uninstall.ps1"
+  SetErrorLevel 0
 SectionEnd
 
 Function un.onInit

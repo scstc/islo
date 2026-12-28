@@ -250,7 +250,7 @@ impl App {
         }
     }
 
-    pub(crate) fn draw_plugin_notice_banner(&mut self, c: &Card, alert: &Alert, source: &str, id: &str, cmds: &mut Vec<Cmd>) {
+    pub(crate) fn draw_plugin_notice_banner(&mut self, c: &Card, alert: &Alert, source: &str, id: &str, cmds: &mut Vec<Cmd>, _env: &Env) {
         let locale = crate::i18n::locale(c.ui.ctx());
         let Some(notice) = self.plugin_notice_ui.find(source, id) else { return; };
         source_icon(c, 22.0, 22.0, notice);
@@ -260,13 +260,28 @@ impl App {
         let caption = notice_title(notice, false, crate::i18n::locale(c.ui.ctx()));
         let caption_width = if session && preview { 84.0 } else if session || preview { 154.0 } else { 223.0 };
         c.centered_text(42.0, 30.0, &c.fit(caption, 10.5, W::Regular, caption_width), 10.5, W::Regular, theme::GRAY, H::Left);
-        let open = session && button(c, 204.0, 10.0, 64.0, action_label(notice, false, crate::i18n::locale(c.ui.ctx())), ("notice-banner-open", source, id));
-        let details_label = if notice.title.is_some() { locale.text("查看详情") } else { locale.text("查看回复") };
+        let open = session && button(c, 204.0, 10.0, 64.0, action_label(notice, false, locale), ("notice-banner-open", source, id));
+        #[cfg(feature="sdk-js")]
+        let page = source.strip_prefix("sdk:").filter(|plugin| {
+            preview && notice.open_page && !session && !crate::plugin_status_ui::plugin_actions_blocked(_env)
+                && self.plugins.status_pages().any(|(active,_)|active==*plugin)
+                && !self.plugins.is_pinned_component(plugin)
+        });
+        #[cfg(not(feature="sdk-js"))]
+        let page:Option<&str> = None;
+        let details_label = if page.is_some() { crate::tr!("打开插件", "Open plugin") }
+            else if notice.title.is_some() { locale.text("查看详情") } else { locale.text("查看回复") };
         let details = preview && button(c, if session { 132.0 } else { 204.0 }, 10.0, 66.0, details_label, ("notice-banner-body", source, id));
         let close = button(c, 274.0, 10.0, 47.0, locale.text("关闭"), ("notice-banner-close", source, id));
         if close {
             self.notice = None;
         } else if details {
+            #[cfg(feature="sdk-js")]
+            if let Some(plugin) = page {
+                self.mark_plugin_notice_read(source,id);
+                self.show_status_page(plugin);
+                return;
+            }
             self.show_plugin_notice_detail(source, id);
         } else if open {
             self.open_plugin_notice(source, id, cmds);
@@ -470,6 +485,7 @@ fn hide_content(notice: &mut Completion) {
         title.clear();
     }
     notice.markdown.clear();
+    notice.open_page = false;
     notice.action_label = None;
     notice.interaction = None;
 }
@@ -554,6 +570,7 @@ mod tests {
             title: None,
             icon: None,
             action_label: None,
+            open_page: false,
             interaction: None,
         }
     }

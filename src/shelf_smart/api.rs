@@ -156,6 +156,18 @@ pub(crate) struct ShelfApi {
 }
 
 impl ShelfApi {
+    #[cfg(test)]
+    pub(crate) fn set_search_test_draft(&mut self, endpoint: &str, model: &str, key: &str) {
+        self.loaded = true;
+        self.draft = Target { endpoint: endpoint.into(), model: model.into() };
+        self.key = key.into();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_test_draft(&self) -> ([&str; 3], bool, Option<&'static str>) {
+        ([&self.draft.endpoint, &self.draft.model, &self.key], self.saved.is_some(), self.notice)
+    }
+
     pub(super) fn load(&mut self) {
         if self.loaded {
             return;
@@ -210,15 +222,18 @@ impl App {
         ));
         let retained = api.saved.is_some();
         let key_id = ui.id().with("shelf-api-key");
-        for (title, value, hint, secret) in [
-            (tr!("服务地址", "API URL"), &mut api.draft.endpoint, "https://api.openai.com/v1", false),
+        use crate::settings_search_focus::{self, Target as SearchTarget};
+        for (target, title, value, hint, secret) in [
+            (SearchTarget::ShelfApiUrl, tr!("服务地址", "API URL"), &mut api.draft.endpoint, "https://api.openai.com/v1", false),
             (
+                SearchTarget::ShelfApiModel,
                 tr!("模型", "Model"),
                 &mut api.draft.model,
                 tr!("服务商提供的模型名称", "Model ID from your provider"),
                 false,
             ),
             (
+                SearchTarget::ShelfApiKey,
                 tr!("API 密钥", "API key"),
                 &mut api.key,
                 if retained {
@@ -229,14 +244,14 @@ impl App {
                 true,
             ),
         ] {
-            let response = settings_control_row(ui, title, 78.0, |ui| {
+            let response = settings_search_focus::row(ui, target, |ui| settings_control_row(ui, title, 78.0, |ui| {
                 let field =
                     egui::TextEdit::singleline(value).vertical_align(egui::Align::Center).hint_text(hint);
                 ui.add_sized(
                     [ui.available_width(), 30.0],
                     if secret { field.id(key_id).password(true) } else { field },
                 )
-            });
+            }));
             if response.changed() {
                 api.notice = None;
             }
