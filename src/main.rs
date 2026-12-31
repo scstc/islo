@@ -40,6 +40,8 @@ struct Shell {
     music_volume_rx:Option<(String,std::sync::mpsc::Receiver<bool>)>,
     _resource_monitor:Option<islo::resources::Monitor>,
     resource_at:PollClock,
+    #[cfg(windows)]
+    z_order_check_at:PollClock,
     guard_notified:bool,
     /// 兼容渲染（DX12）的显卡与内存检查：岛换到别的显卡驱动的屏幕、或内存失控时重启岛仔。
     #[cfg(windows)]
@@ -443,6 +445,8 @@ impl Shell {
             music_volume_rx:None,
             _resource_monitor:islo::resources::Monitor::start(islo::model::config_dir().join("diagnostics")),
             resource_at:PollClock::default(),
+            #[cfg(windows)]
+            z_order_check_at:PollClock::default(),
             guard_notified:false,
             media_enabled,
             media_fast_until: None,
@@ -1324,6 +1328,13 @@ impl eframe::App for Shell {
             _frame.root_window_offset=native.paint_offset();
             native.set_page_scroll_area(out.page_scroll_area.filter(|_| interactive && out.expanded),ppp);
             if let Some(slot)=self.app.taskbar_slot().filter(|_|!hidden_now) {native.keep_above_taskbar(slot.window);}
+            if !hidden_now {
+                let due = refresh || foreground_changed || self.z_order_check_at.ready(Duration::from_secs(1));
+                if due {
+                    if refresh || foreground_changed { self.z_order_check_at = PollClock::now(); }
+                    native.ensure_above_normal_windows();
+                }
+            }
             if !hidden_now && self.app.settings.dock==islo::model::Dock::Top {
                 if refresh || foreground_changed {native.yield_to_meeting_bar();}
                 let on_top=self.app.settings.avoid_top_bar && self.app.settings.top_bar_on_top;

@@ -882,6 +882,35 @@ unsafe fn top_bar_above(hwnd:HWND,bounds:crate::display_layout::Bounds,target:Op
     false
 }
 
+/// 判断 `hwnd` 上方是否存在与其可见区域重叠、且未置顶的可见窗口。
+/// 兼容 Windows（尤其替代任务栏工具或 Dev 版本）出现的「仍带 `WS_EX_TOPMOST` 标志但实际落到普通窗口下面」的 Z 序脱节。
+unsafe fn non_topmost_above(hwnd: HWND, island: RECT, ignore_pid: Option<u32>) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let mut current = hwnd;
+    for _ in 0..512 {
+        let Ok(previous) = GetWindow(current, GW_HWNDPREV) else { break; };
+        current = previous;
+        if !IsWindowVisible(current).as_bool() || IsIconic(current).as_bool() { continue; }
+        if GetWindowLongPtrW(current, GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 { continue; }
+        if let Some(ignore) = ignore_pid {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(current, Some(&mut pid));
+            if pid == ignore { continue; }
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(current, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0 {
+            continue;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(current, &mut rect).is_err() { continue; }
+        if rect.right > island.left && rect.left < island.right
+            && rect.bottom > island.top && rect.top < island.bottom {
+            return true;
+        }
+    }
+    false
+}
+
 /// 兼容后端的分层窗口状态。Direct3D 首帧交付前先保持主窗口的区域为空。
 #[derive(Default)]
 enum Layering {
@@ -1201,6 +1230,42 @@ impl Window {
         if unsafe{SetWindowPos(self.hwnd,HWND_TOPMOST,0,0,0,0,flags)}.is_err() {return;}
         if let Layering::Active(layered)=&mut self.layering {layered.sync(self.hwnd,true);}
         if let Some(backdrop)=&self.backdrop {let _=unsafe{SetWindowPos(backdrop.hwnd(),self.hwnd,0,0,0,0,flags)};}
+    }
+
+    /// 实际 Z 序被压到普通（非置顶）可见窗口下面时重新置顶，避免 `WS_EX_TOPMOST` 标志脱节导致岛体彻底不可见。
+    pub fn ensure_above_normal_windows(&mut self) -> bool {
+        self.restore_above_normal_windows(Some(unsafe { windows::Win32::System::Threading::GetCurrentProcessId() }))
+    }
+
+    fn restore_above_normal_windows(&mut self, ignore_pid: Option<u32>) -> bool {
+        let (l, t, r, b) = self.region;
+        if l >= r || t >= b { return false; }
+        let top = match &self.layering {
+            Layering::Active(layered) => layered.display(),
+            _ => self.hwnd,
+        };
+        let needs_raise = unsafe {
+            let mut island = RECT::default();
+            if !IsWindowVisible(top).as_bool() || GetWindowRect(self.hwnd, &mut island).is_err() {
+                return false;
+            }
+            let visible = RECT {
+                left: island.left + l,
+                top: island.top + t,
+                right: island.left + r,
+                bottom: island.top + b,
+            };
+            non_topmost_above(top, visible, ignore_pid)
+        };
+        if !needs_raise { return false; }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        if unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) }.is_err() { return false; }
+        if let Layering::Active(layered) = &mut self.layering { layered.sync(self.hwnd, true); }
+        if let Some(backdrop) = &self.backdrop {
+            let _ = unsafe { SetWindowPos(backdrop.hwnd(), self.hwnd, 0, 0, 0, 0, flags) };
+        }
+        self.yield_to_meeting_bar();
+        true
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Option<Self> {
@@ -2530,6 +2595,62 @@ mod tests {
             assert!(above(island.0,cover.0),"再次展开也必须恢复实际置顶顺序");
             assert_eq!(GetForegroundWindow(),foreground);
             *hit().lock().unwrap_or_else(|e|e.into_inner())=saved;
+        }
+    }
+
+    #[test]
+    fn topmost_flag_desync_behind_normal_window_is_recovered() {
+        let _guard=NATIVE_STATE_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {fn drop(&mut self){unsafe{let _=DestroyWindow(self.0);}}}
+        unsafe fn above(first:HWND,second:HWND)->bool {
+            let mut current=first;
+            while let Ok(next)=GetWindow(current,GW_HWNDNEXT){
+                if next==second{return true;}
+                current=next;
+            }
+            false
+        }
+        unsafe {
+            let flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
+            let foreground=GetForegroundWindow();
+            for layered in [false,true] {
+                let island=TestWindow(CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,-10000,-10000,416,140,None,None,None,None).unwrap());
+                let normal=TestWindow(CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,-10000,-10000,416,140,None,None,None,None).unwrap());
+                let distant=TestWindow(CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,-12000,-10000,416,140,None,None,None,None).unwrap());
+                let topmost_cover=TestWindow(CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,windows::core::w!("STATIC"),windows::core::w!(""),WS_POPUP|WS_VISIBLE,-10000,-10000,416,140,None,None,None,None).unwrap());
+                let mut native=Window{hwnd:island.0,capture_exclusion:Default::default(),crop:Crop::default(),layering:Layering::Pending,region:(0,0,416,140),expanded:false,hook:HWINEVENTHOOK::default(),page_wheel_hook:None,browser_state:(None,PollClock::now()),drag_capture:DragCapture::default(),glass:None,backdrop:None,blur:false,blur_unavailable:false,taskbar_owned:Vec::new(),opaque_surface:false,outline:ShapeAlpha::default()};
+                if layered {
+                    let mut display=crate::layered::Layered::new().unwrap();
+                    display.present(island.0,[416,140],&vec![255;416*140*4]).unwrap();
+                    native.layering=Layering::Active(display);
+                }
+                apply_style(island.0,false,true);
+                if let Layering::Active(display)=&mut native.layering {display.sync(island.0,true);}
+                // 正常置顶且仅被另一置顶窗口覆盖时，不抢层级。
+                SetWindowPos(topmost_cover.0,HWND_TOPMOST,0,0,0,0,flags).unwrap();
+                assert!(!native.restore_above_normal_windows(None),"置顶弹窗不应触发重排");
+                // 不重叠的普通窗口也不触发。
+                assert!(above(island.0,distant.0));
+                // 模拟实际顺序掉到普通窗口下面，同时仍保留 WS_EX_TOPMOST 标志。
+                let _=ShowWindow(topmost_cover.0,SW_HIDE);
+                if let Layering::Active(display)=&native.layering {
+                    SetWindowPos(display.display(),HWND_NOTOPMOST,0,0,0,0,flags).unwrap();
+                    SetWindowLongPtrW(display.display(),GWL_EXSTYLE,GetWindowLongPtrW(display.display(),GWL_EXSTYLE)|WS_EX_TOPMOST.0 as isize);
+                }
+                SetWindowPos(island.0,HWND_NOTOPMOST,0,0,0,0,flags).unwrap();
+                SetWindowLongPtrW(island.0,GWL_EXSTYLE,GetWindowLongPtrW(island.0,GWL_EXSTYLE)|WS_EX_TOPMOST.0 as isize);
+                SetWindowPos(normal.0,HWND_TOP,0,0,0,0,flags).unwrap();
+                let top=match &native.layering {Layering::Active(d)=>d.display(),_=>island.0};
+                assert!(above(normal.0,top),"先复现非置顶窗口压在岛体上方");
+                assert!(native.restore_above_normal_windows(None),"发现普通窗口压住岛体时必须恢复置顶");
+                assert!(above(top,normal.0),"恢复后岛体（含分层窗口）必须回到普通窗口上方");
+                assert!(above(top,island.0) || top==island.0);
+                assert_eq!(GetForegroundWindow(),foreground,"恢复置顶不得抢焦点");
+                // 隐藏区域为空时不动作。
+                native.region=(0,0,0,0);
+                assert!(!native.restore_above_normal_windows(None));
+            }
         }
     }
 
